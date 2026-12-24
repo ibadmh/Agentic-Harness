@@ -69,6 +69,7 @@ class RunState:
     spend_usd: float = 0.0
     review_round: int = 0
     reviewed: bool = False
+    open_findings: list[str] = field(default_factory=list)  # blocking, and out of review rounds
     baseline_failing: list[str] | None = None
     setup_hash: str = ""
     tasks: list[Task] = field(default_factory=list)

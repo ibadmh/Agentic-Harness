@@ -221,43 +221,42 @@ class Engine:
                 break
         state.status = "finished"
         self.run.save()
-        left = sum(t.status != DONE for t in state.tasks)
-        self.run.event("finished", done=len(state.tasks) - left, left_for_you=left)
+        done = sum(t.status == DONE for t in state.tasks)
+        left = len(state.tasks) - done + len(state.open_findings)
+        self.run.event("finished", done=done, left_for_you=left)
 
     def do_task(self, task: Task) -> None:
         self.standby.wait(self.run.event)
         task.status = RUNNING
         self.run.save()
         self.run.event("task", id=task.id, title=task.title)
-        nothing: dict[str, str] = {}
-        files = self.ask_scout(lambda: self.scout.map(task, self.repo), nothing)
 
         if not task.tests_ready:
-            problem = self.write_tests(task, files)
+            problem = self.write_tests(task)
             if problem:
                 return self.give_up(task, f"no usable acceptance tests: {problem}")
 
         failure, complaint = "", ""
         # `attempts` is saved, so a restart does not hand out a fresh set of retries.
         while task.attempts <= self.cfg.retries:
-            failure, complaint = self.attempt(task, "builder", files, failure)
+            failure, complaint = self.attempt(task, "builder", failure)
             if not failure:
                 return
         if complaint:
             # The builder says a test contradicts the task. The tester may correct it, once.
             saved = self.repo.set_aside()
-            self.write_tests(task, files, f"The builder objects:\n{complaint}\n\n{failure}")
+            self.write_tests(task, f"The builder objects:\n{complaint}\n\n{failure}")
             self.repo.bring_back(saved, keep=task.acceptance)
-        failure, complaint = self.attempt(task, "escalation", files, failure)
+        failure, complaint = self.attempt(task, "escalation", failure)
         if failure:
             note = f"Test may be wrong: {complaint}\n" if complaint else ""
             self.give_up(task, note + failure)
 
-    def write_tests(self, task: Task, files: dict[str, str], objection: str = "") -> str:
+    def write_tests(self, task: Task, objection: str = "") -> str:
         """Have the tests written and commit them alone, before any code. Returns a problem."""
         problem = objection
         for n in range(2):
-            prompt = task_packet("tests", self.cfg, self.run, self.repo, task, files, problem)
+            prompt = task_packet("tests", self.cfg, self.run, self.repo, task, problem)
             name = f"{task.id}-tests-{'fix' if objection else n + 1}"
             answer = self.ask("tester", prompt, TESTS_SCHEMA, name)
             changed = self.repo.stage()
@@ -276,15 +275,13 @@ class Engine:
                 break
         return problem
 
-    def attempt(
-        self, task: Task, role: str, files: dict[str, str], failure: str
-    ) -> tuple[str, str]:
+    def attempt(self, task: Task, role: str, failure: str) -> tuple[str, str]:
         """One build and check. Returns (failure, complaint about the tests); no failure = done.
 
         A failed attempt's files stay in place, so the next session can repair them.
         """
         label = f"{task.id}-{task.attempts + 1}-{role}"
-        prompt = task_packet("build", self.cfg, self.run, self.repo, task, files, failure)
+        prompt = task_packet("build", self.cfg, self.run, self.repo, task, failure)
         answer = self.ask(role, prompt, BUILD_SCHEMA, label)
         task.attempts += 1
         self.run.save()
@@ -371,6 +368,7 @@ class Engine:
             state.tasks += [self.fix_task(n, i, f) for i, f in enumerate(blocking, 1)]
             self.run.save()
             return True
+        state.open_findings = [f"{f['title']} ({f['file']})" for f in blocking]
         state.reviewed = True
         self.run.save()
         return False

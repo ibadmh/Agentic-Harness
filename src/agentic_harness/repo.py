@@ -143,12 +143,6 @@ class Repo:
         args = ["--stat=160"] if stat else []
         return self._git("diff", *args, "--no-ext-diff", "--no-textconv", base, "HEAD")
 
-    def grep(self, text: str) -> str:
-        try:
-            return self._git("grep", "-n", "-I", "-i", "-F", "--no-textconv", "-e", text)
-        except GitError:  # git grep exits 1 when nothing matches
-            return ""
-
     def deliver(self, source: Path, branch: str) -> None:
         """Add the finished branch to the source repo. Its current checkout is not touched."""
         git("fetch", "--quiet", "--no-tags", str(self.git_dir), f"{branch}:{branch}", cwd=source)

@@ -4,6 +4,7 @@ import pytest
 from conftest import CONFIG, task, write
 
 from agentic_harness.claude import Answer, NeedsPerson, Outage
+from agentic_harness.cli import report_text
 from agentic_harness.engine import Paused
 from agentic_harness.repo import Repo, git
 from agentic_harness.standby import Standby
@@ -167,25 +168,22 @@ def test_nothing_starts_during_standby(make, tmp_path):
 
 
 def test_lost_scout_connection_is_retried(make):
-    engine, agent = make(task("a"))
-    replies = [ConnectionRefusedError(), {"a.py": "why"}]
+    engine, _ = make(task("a"))
+    replies = [ConnectionRefusedError(), "a.py: line 3"]
 
     class Scout:
-        def map(self, task, repo):
+        def shorten(self, log):
             reply = replies.pop(0)
             if isinstance(reply, Exception):
                 raise reply
             return reply
 
     engine.scout = Scout()
-    agent.then("tester", write(test_a=TEST_A)).then("builder", write(a=GOOD_A))
-    agent.then("reviewer", lambda w: None)
-    engine.execute()
-    assert "a.py: why" in agent.prompts[0][1]
+    assert "a.py: line 3" in engine.describe_failure("x" * 50_000)
 
 
 def test_blocking_finding_becomes_a_task_once(make):
-    engine, agent = make(task("a"))
+    engine, agent = make(task("a"), config=CONFIG + "[limits]\nreview_rounds = 1\n")
     finding = {
         "title": "f ignores zero", "severity": "blocking", "file": "a.py",
         "problem": "p", "how_to_test": "h",
@@ -196,7 +194,8 @@ def test_blocking_finding_becomes_a_task_once(make):
     agent.then("builder", write(z="")).then("reviewer", lambda w: {"findings": [finding]})
     engine.execute()
     assert [t.id for t in engine.run.state.tasks] == ["a", "R1-01"]
-    assert engine.run.state.status == "finished"
+    assert engine.run.state.open_findings == ["f ignores zero (a.py)"]
+    assert "Not ready" in report_text(engine.run)
 
 
 def test_checks_that_failed_before_the_run_are_not_held_against_it(make, source):

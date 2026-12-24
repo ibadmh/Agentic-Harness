@@ -80,30 +80,6 @@ def test_file_names_are_quoted_for_the_shell():
     assert acceptance_commands(parse(CONFIG), t)[0].endswith("'test_a b;rm.py'")
 
 
-def test_scout_reads_only_real_tracked_files(make, monkeypatch):
-    engine, _ = make(task("a"))
-    (engine.repo.work / "secret.py").symlink_to("/etc/passwd")
-    engine.repo.stage()
-    replies = [
-        {"tool_calls": [{"function": {"name": "read_file", "arguments": {"path": p}}}]}
-        for p in ("secret.py", "../../run.json", "test_base.py")
-    ]
-    files = [{"path": "test_base.py", "why": "a\nb"}, {"path": "made_up.py", "why": "x"}]
-    replies += [{"content": ""}, {"content": json.dumps({"files": files})}]
-    seen = []
-
-    def chat(self, messages, **_):
-        seen.append(list(messages))
-        return replies.pop(0)
-
-    monkeypatch.setattr(OllamaScout, "_chat", chat)
-    found = OllamaScout(parse("")).map(engine.run.state.tasks[0], engine.repo)
-    assert found == {"test_base.py": "a b"}
-    tool_results = [m["content"] for m in seen[-1] if m.get("role") == "tool"]
-    assert tool_results[0].startswith("error") and tool_results[1].startswith("error")
-    assert "test_base" in tool_results[2]
-
-
 def test_scout_answers_with_what_it_found(monkeypatch):
     call = {"function": {"name": "search", "arguments": {"text": "LIMIT"}}}
     replies = [{"tool_calls": [call]}, {"content": " a.py:1 "}]

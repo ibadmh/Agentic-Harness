@@ -1,8 +1,8 @@
 """The scout: a local model that reads so that the paid models read less.
 
-It works in two ways. Before a task it lists the files that matter, and during a task Claude can ask
-it things with the `scout` command. It has three read-only tools and a turn limit. Its answers are
-hints, never verdicts. If Ollama is down or the model rambles, the work carries on without it.
+Claude asks it things during a task, with the `scout` command, and the harness has it shorten long
+logs. It has three read-only tools and a turn limit. Its answers are hints, never verdicts. If
+Ollama is down or the model rambles, the work carries on without it.
 """
 
 from __future__ import annotations
@@ -10,25 +10,18 @@ from __future__ import annotations
 import json
 import time
 import urllib.request
-from collections.abc import Callable
 from typing import Any, Protocol
 
 from .config import Config
-from .repo import Repo
 from .sandbox import Look
-from .state import Task
 
 
 class Scout(Protocol):
-    def map(self, task: Task, repo: Repo) -> dict[str, str]: ...
     def shorten(self, log: str) -> str: ...
     def answer(self, question: str, look: Look) -> str: ...
 
 
 class NoScout:
-    def map(self, task: Task, repo: Repo) -> dict[str, str]:
-        return {}
-
     def shorten(self, log: str) -> str:
         return ""
 
@@ -82,21 +75,6 @@ TOOLS = [
     _tool("read_file", "Read the start of one file.", "path"),
 ]
 
-MAP_SCHEMA = {
-    "type": "object",
-    "required": ["files"],
-    "properties": {
-        "files": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "required": ["path", "why"],
-                "properties": {"path": {"type": "string"}, "why": {"type": "string"}},
-            },
-        }
-    },
-}
-
 
 class OllamaScout:
     def __init__(self, cfg: Config):
@@ -120,41 +98,6 @@ class OllamaScout:
         assert isinstance(message, dict)
         return message
 
-    def _call(self, repo: Repo, tracked: set[str], name: str, args: dict[str, Any]) -> str:
-        if name == "list_files":
-            hits = sorted(f for f in tracked if str(args.get("contains", "")) in f)
-            return "\n".join(hits[:80]) or "no files match"
-        if name == "search":
-            return repo.grep(str(args.get("text", "")))[:4000] or "no lines match"
-        if name == "read_file":
-            path = str(args.get("path", ""))
-            # Only tracked, regular files. A symlink could point anywhere on this machine.
-            full = repo.work / path
-            if path not in tracked or full.resolve() != full.absolute() or not full.is_file():
-                return "error: not a file in this repo"
-            with full.open(encoding="utf-8", errors="replace") as f:
-                return f.read(6000)
-        return f"error: unknown tool {name}"
-
-    def _explore(
-        self,
-        messages: list[dict[str, Any]],
-        call: Callable[[str, dict[str, Any]], str],
-        seconds: float,
-    ) -> None:
-        """Let the model use its tools until it is done, or out of turns or time."""
-        end = time.monotonic() + seconds
-        for _ in range(self.role.max_turns):
-            reply = self._chat(messages, tools=TOOLS)
-            messages.append(reply)
-            calls = reply.get("tool_calls") or []
-            for c in calls:
-                f = c["function"]
-                result = call(f["name"], f.get("arguments") or {})
-                messages.append({"role": "tool", "tool_name": f["name"], "content": result})
-            if not calls or time.monotonic() > end:
-                return
-
     def answer(self, question: str, look: Look) -> str:
         messages: list[dict[str, Any]] = [
             {
@@ -166,33 +109,21 @@ class OllamaScout:
                 f"most 25 lines.\n\nQuestion: {question}",
             }
         ]
-        self._explore(messages, lambda name, args: look_up(look, name, args), ANSWER_SECONDS)
+        end = time.monotonic() + ANSWER_SECONDS
+        for _ in range(self.role.max_turns):
+            reply = self._chat(messages, tools=TOOLS)
+            messages.append(reply)
+            calls = reply.get("tool_calls") or []
+            for call in calls:
+                f = call["function"]
+                result = look_up(look, f["name"], f.get("arguments") or {})
+                messages.append({"role": "tool", "tool_name": f["name"], "content": result})
+            if not calls or time.monotonic() > end:
+                break
         if messages[-1].get("role") == "tool" or not messages[-1].get("content"):
             messages.append({"role": "user", "content": "Stop looking and answer now."})
             messages.append(self._chat(messages))
         return str(messages[-1]["content"]).strip()[:4000] or "The scout found no answer."
-
-    def map(self, task: Task, repo: Repo) -> dict[str, str]:
-        tracked = set(repo.files())
-        messages: list[dict[str, Any]] = [
-            {
-                "role": "user",
-                "content": "Find the existing files a developer must read before doing this task. "
-                "Use the tools to look; do not guess paths and do not write code.\n\n"
-                + json.dumps(task.contract(), indent=1),
-            }
-        ]
-        self._explore(
-            messages,
-            lambda name, args: self._call(repo, tracked, name, args),
-            self.role.timeout_minutes * 60,
-        )
-        messages.append(
-            {"role": "user", "content": "Now list at most 12 files, each with one line on why."}
-        )
-        answer = json.loads(self._chat(messages, format=MAP_SCHEMA)["content"])
-        found = {str(f["path"]): " ".join(str(f["why"]).split())[:160] for f in answer["files"]}
-        return {p: why for p, why in list(found.items())[:12] if p in tracked}
 
     def shorten(self, log: str) -> str:
         reply = self._chat(

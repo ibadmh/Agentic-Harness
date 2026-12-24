@@ -68,7 +68,6 @@ def task_packet(
     run: Run,
     repo: Repo,
     task: Task,
-    files: dict[str, str],
     failure: str = "",
 ) -> str:
     has_scout = cfg.roles["scout"].provider != "none"
@@ -84,7 +83,6 @@ def task_packet(
             ("project_rules", rules(repo)),
             ("goal", run.state.goal),
             ("task", json.dumps(task.contract(), indent=1)),
-            ("relevant_files", "\n".join(f"{p}: {why}" for p, why in files.items())),
             ("recent_progress", run.recent_progress()),
             ("previous_attempt_failed", failure),
         ],

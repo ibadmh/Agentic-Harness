@@ -19,7 +19,7 @@ your design -> plan (Opus) -> you approve
  all tasks done -> review (Opus) -> blocking findings become tasks, once -> branch + report
 ```
 
-A local model in [Ollama](https://ollama.com) acts as a scout: it finds the files a task needs, shortens long logs, and answers search questions that Claude asks with a `scout` command while it builds. That way the paid models read less. It never edits code, and runs work without it.
+A local model in [Ollama](https://ollama.com) acts as a scout: it answers search questions that Claude asks with a `scout` command while it works, and shortens long logs. That way the paid models read less. It never edits code, and runs work without it.
 
 ## The ideas behind it
 
@@ -70,7 +70,7 @@ Spending caps use Claude Code's own estimate at API prices, and a session can go
 - One run and one container at a time.
 - Tasks must be provable by commands that need no network and no GPU.
 - The builder's sign-in token is inside its container. The proxy limits where it could be sent, but do not point the harness at code you do not trust.
-- The scout is the only role a local model can play. Letting it write small tasks comes in a later version, if benchmarks support it.
+- A local model can only be the scout. It searches; it does not write code.
 
 ## Read the code
 

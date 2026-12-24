@@ -288,6 +288,8 @@ def approve(folder: Path) -> None:
         if t.status == NEEDS_HUMAN:  # approving again gives stuck tasks another chance
             t.status, t.attempts, t.note = QUEUED, 0, ""
             run.state.reviewed = False
+    if run.state.open_findings:  # and gives the reviewer's findings another round
+        run.state.open_findings, run.state.review_round, run.state.reviewed = [], 0, False
     run.state.status = "approved"
     run.save()
     print(f"approved {folder.name}; `agentic-harness work` will run it")
@@ -329,6 +331,9 @@ def report_text(run: Run) -> str:
              f"tasks done, about ${s.spend_usd:.2f} at API prices.", ""]  # fmt: skip
     if s.note:
         lines += [s.note, ""]
+    if s.open_findings:
+        lines += ["## Not ready: blocking problems from the last review", ""]
+        lines += [f"- {f}" for f in s.open_findings] + [""]
     if s.baseline_failing:
         names = ", ".join(s.baseline_failing)
         lines += [f"These checks already failed before the run, so they were not used: {names}", ""]
@@ -372,6 +377,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         for path in runs():
             s = Run.load(path).state
             counts = Counter(t.status for t in s.tasks)
+            if s.open_findings:
+                counts["blocking problems from the review"] = len(s.open_findings)
             detail = ", ".join(f"{n} {k}" for k, n in counts.items())
             print(f"{s.id}  {s.status}  {detail or 'no plan yet'}  ${s.spend_usd:.2f}")
         return 0
