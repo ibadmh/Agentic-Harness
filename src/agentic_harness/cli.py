@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import getpass
 import json
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
+import termios
 import time
 import urllib.request
 from collections import Counter
@@ -158,21 +159,61 @@ def cmd_build_image(args: argparse.Namespace) -> int:
     return subprocess.run(["docker", "build", "-t", cfg.image, "-"], input=text.encode()).returncode
 
 
+def read_hidden(prompt: str) -> str:
+    """Read pasted text without showing it, even if the terminal split it over several lines."""
+    print(prompt, end="", flush=True)
+    fd = sys.stdin.fileno()
+    before = termios.tcgetattr(fd)
+    quiet = termios.tcgetattr(fd)
+    quiet[3] &= ~(termios.ECHO | termios.ICANON)
+    text = b""
+    try:
+        termios.tcsetattr(fd, termios.TCSADRAIN, quiet)
+        while chunk := os.read(fd, 4096):
+            text += chunk
+            # A paste arrives at once, so a pause after an Enter means that it is complete.
+            if text.strip() and text.endswith(b"\n") and not select.select([fd], [], [], 0.5)[0]:
+                break
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, before)
+        print()
+    return "".join(text.decode(errors="replace").split())
+
+
+def rejected(image: str, secret: dict[str, str]) -> str:
+    """Ask Claude for one word. Returns why that failed, or nothing."""
+    names = [x for key in secret for x in ("-e", key)]
+    ask = ["claude", "-p", "Reply with OK", "--model", "claude-haiku-5-5", "--max-turns", "1"]
+    try:
+        p = subprocess.run(
+            ["docker", "run", "--rm", *names, image, "timeout", "60", *ask],
+            env={**os.environ, **secret}, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+    except FileNotFoundError:
+        return "docker is not installed"
+    return "" if p.returncode == 0 else (p.stdout + p.stderr).strip()[-300:] or "no answer"
+
+
 def cmd_sign_in(args: argparse.Namespace) -> int:
     """Get a token for a Claude plan and keep it where only this user can read it."""
     image = settings(None).image
     subprocess.run(["docker", "run", "--rm", "-it", image, "claude", "setup-token"], check=True)
-    token = "".join(getpass.getpass("Paste the token here (it stays hidden): ").split())
-    if not token.startswith("sk-ant-oat"):
-        print("That does not look like a token from this command. Nothing was saved.")
-        return 1
+    while True:
+        token = read_hidden("Paste the token here, then press Enter (it stays hidden): ")
+        problem = "it should start with sk-ant-oat"
+        if token.startswith("sk-ant-oat"):
+            print(f"Got {len(token)} characters. Checking with Claude...")
+            problem = rejected(image, {"CLAUDE_CODE_OAUTH_TOKEN": token})
+        if not problem:
+            break
+        print(f"That did not work: {problem}\nCopy the whole token and try again, or Ctrl+C.")
     home().mkdir(parents=True, exist_ok=True)
     path = home() / "credentials"
     path.unlink(missing_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(f"CLAUDE_CODE_OAUTH_TOKEN={token}\n")
-    print(f"Saved in {path}")
+    print(f"It works. Saved in {path}")
     return 0
 
 
@@ -194,15 +235,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     report("git", works("git", "--version"), "install git")
     report("docker", works("docker", "info"), "start Docker, and add yourself to its group")
-    report(
-        "sandbox image",
-        works("docker", "image", "inspect", cfg.image),
-        "agentic-harness build-image",
-    )
-    report(
-        "Claude sign-in", bool(secrets()),
-        f"run `claude setup-token`, then put CLAUDE_CODE_OAUTH_TOKEN=... in {home()}/credentials",
-    )  # fmt: skip
+    built = works("docker", "image", "inspect", cfg.image)
+    report("sandbox image", built, "agentic-harness build-image")
+    secret = secrets()
+    problem = rejected(cfg.image, secret) if secret and built else "there is none"
+    report("Claude sign-in", not problem, f"agentic-harness sign-in ({problem})")
     try:
         with urllib.request.urlopen(cfg.ollama_url + "/api/tags", timeout=5) as r:
             models = [m["name"] for m in json.load(r)["models"]]

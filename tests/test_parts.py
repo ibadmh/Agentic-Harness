@@ -1,4 +1,9 @@
 import json
+import os
+import pty
+import subprocess
+import sys
+import time
 
 import pytest
 from conftest import CONFIG, task
@@ -102,3 +107,16 @@ def test_scout_reads_only_real_tracked_files(make, monkeypatch):
 def test_state_survives_a_round_trip(make):
     engine, _ = make(task("a"), task("b", "a"))
     assert Run.load(engine.run.dir).state == engine.run.state
+
+
+@pytest.mark.parametrize("keys", [[b"sk-abc\n"], [b"sk-a\r\n  bc", b"\n"], [b"sk-", b"abc", b"\n"]])
+def test_pasted_token_survives_line_breaks(keys):
+    code = "from agentic_harness.cli import read_hidden; print('<' + read_hidden('?') + '>')"
+    main, side = pty.openpty()
+    with subprocess.Popen([sys.executable, "-c", code], stdin=side, stdout=subprocess.PIPE) as p:
+        assert p.stdout and p.stdout.read(1) == b"?"
+        time.sleep(0.5)
+        for part in keys:
+            os.write(main, part)
+            time.sleep(0.8)
+        assert b"<sk-abc>" in p.stdout.read()
