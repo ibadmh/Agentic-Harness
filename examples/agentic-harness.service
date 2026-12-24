@@ -1,14 +1,21 @@
-# Copy to ~/.config/systemd/user/, then:
-#   systemctl --user enable --now agentic-harness
-#   loginctl enable-linger $USER      (so that it starts without anyone signing in)
+# Runs approved work in the background, also after a reboot and with nobody signed in.
+# Replace YOU with your user name, save as /etc/systemd/system/agentic-harness.service, then:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now agentic-harness
+#   journalctl -fu agentic-harness      (to watch it)
 [Unit]
 Description=agentic-harness worker
+Wants=network-online.target docker.service
+After=network-online.target docker.service
 
 [Service]
-ExecStart=%h/.local/bin/agentic-harness work --forever
+User=YOU
+Environment=HOME=/home/YOU
+Environment=PATH=/home/YOU/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/home/YOU
+ExecStart=/home/YOU/.local/bin/agentic-harness work --forever
 Restart=always
 RestartSec=30
 TimeoutStopSec=60
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target
