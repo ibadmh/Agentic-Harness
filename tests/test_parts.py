@@ -8,11 +8,18 @@ import time
 import pytest
 from conftest import CONFIG, task
 
-from agentic_harness.claude import NeedsPerson, Outage, UsageLimit, plan_usage, read_answer
+from agentic_harness.claude import (
+    ClaudeCode,
+    NeedsPerson,
+    Outage,
+    UsageLimit,
+    plan_usage,
+    read_answer,
+)
 from agentic_harness.config import ConfigError, parse
 from agentic_harness.context import FAILURE_CHARS, shorten_log
 from agentic_harness.gate import acceptance_commands
-from agentic_harness.sandbox import Output
+from agentic_harness.sandbox import Output, tail
 from agentic_harness.scout import OllamaScout, look_up
 from agentic_harness.state import PlanError, Run, check_plan
 
@@ -66,6 +73,22 @@ def test_answers_are_sorted_by_whose_fault_a_failure_is():
     assert "memory" in read_answer(Output(137, "")).problem
     with pytest.raises(Outage):
         read_answer(Output(1, "connection reset"))
+
+
+def test_an_answer_longer_than_the_end_of_the_log_is_read(tmp_path):
+    """The first Axial plan was thrown away and made again, because its start was cut off."""
+    line = json.dumps(
+        {"type": "result", "subtype": "success", "structured_output": {"summary": "x" * 300_000}}
+    )
+
+    class LongAnswer:
+        def agent(self, args, prompt, log, **_):
+            log.write_text(line + "\n")
+            return Output(0, tail(log))
+
+    role = parse("").roles["planner"]
+    answer = ClaudeCode(LongAnswer()).ask(role, "", {}, tmp_path / "log", writable=False)
+    assert answer.data and len(answer.data["summary"]) == 300_000
 
 
 def test_plan_usage_is_read_from_the_stream():

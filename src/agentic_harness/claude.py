@@ -74,8 +74,11 @@ class ClaudeCode:
         if role.effort:
             args += ["--effort", role.effort]
         out = self.sandbox.agent(args, prompt, log, writable=writable, minutes=role.timeout_minutes)
-        with log.open(encoding="utf-8", errors="replace") as lines:
-            usage = plan_usage(lines)
+        # Read the log itself: `out.text` is only its end, and a plan can be longer than that.
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+        usage = plan_usage(lines)
+        if last := next((x for x in reversed(lines) if _result(x)), ""):
+            out.text = last
         try:
             answer = read_answer(out)
         except UsageLimit as e:
