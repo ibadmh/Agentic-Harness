@@ -21,7 +21,7 @@ from .config import Config
 from .context import packet, rules, save_packet, shorten_log, task_packet, template
 from .gate import Gate
 from .repo import Repo
-from .sandbox import Sandbox, SandboxError
+from .sandbox import Look, Sandbox, SandboxError
 from .scout import Scout
 from .standby import Standby
 from .state import (
@@ -144,6 +144,16 @@ class Engine:
                 break
         self.run.event("scout_failed", reason=reason[:200])
         return otherwise
+
+    def answer_question(self, question: str, look: Look) -> str:
+        """`scout "..."` from inside a session. Kept in the log, to judge how good it is."""
+        start = time.monotonic()
+        answer = self.scout.answer(question, look)
+        seconds = round(time.monotonic() - start)
+        with (self.run.dir / "logs" / "scout.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"question": question, "answer": answer, "s": seconds}) + "\n")
+        self.run.event("scout", seconds=seconds, question=question[:100])
+        return answer
 
     def describe_failure(self, report: str) -> str:
         """The raw end of the log always goes in; the scout's summary only comes on top."""

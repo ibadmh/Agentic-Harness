@@ -1,0 +1,1 @@
+- To find something in the repo, run `scout "Where is X defined, and what calls it?"` in Bash. A small local model searches for free and answers with paths and lines. Prefer it to exploring by hand with many searches and whole files. It can be wrong, so read the lines you will rely on, and do not ask it for judgement or code. If you already know the file, just open it.

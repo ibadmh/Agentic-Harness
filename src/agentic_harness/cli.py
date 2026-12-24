@@ -110,9 +110,10 @@ def with_engine(folder: Path, action: str) -> bool:
     standby.wait(run.event)
     try:
         with sandbox.running():
-            engine = Engine(
-                cfg, run, Repo(folder), sandbox, ClaudeCode(sandbox), make_scout(cfg), standby
-            )
+            scout = make_scout(cfg)
+            engine = Engine(cfg, run, Repo(folder), sandbox, ClaudeCode(sandbox), scout, standby)
+            if cfg.roles["scout"].provider != "none":
+                sandbox.on_question = engine.answer_question
             if action == "plan":
                 differences = engine.plan()
                 (folder / "plan.md").write_text(plan_text(run, differences), encoding="utf-8")

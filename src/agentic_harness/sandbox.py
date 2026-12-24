@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
+import stat
 import subprocess
+import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -24,6 +27,10 @@ from typing import Protocol
 
 from .config import Config
 from .standby import Standby
+from .state import write_atomic
+
+# Runs a read-only command where the session is, and returns its output.
+Look = Callable[[list[str]], str]
 
 SECRETS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
 
@@ -54,16 +61,27 @@ def tail(path: Path, limit: int = 200_000) -> str:
         return f.read().decode("utf-8", errors="replace")
 
 
+def read_untrusted(path: Path, limit: int) -> str:
+    """Read a file that a container made: never through a link, and never from a pipe."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        return f.read(limit).decode("utf-8", errors="replace")
+
+
 class DockerSandbox:
     def __init__(self, cfg: Config, run_dir: Path, standby: Standby, secrets: dict[str, str]):
         self.cfg = cfg
         self.run_dir = run_dir
         self.standby = standby
         self.secrets = secrets
+        self.on_question: Callable[[str, Look], str] | None = None  # answers `scout "..."`
         self.prefix = f"swe-{run_dir.name}"
         self.network = f"{self.prefix}-net"
         self.proxy = f"{self.prefix}-proxy"
-        (run_dir / "deps").mkdir(exist_ok=True)
+        for name in ("deps", "ask", "answers"):
+            (run_dir / name).mkdir(exist_ok=True)
 
     # -- lifecycle ---------------------------------------------------------------------------
 
@@ -115,7 +133,7 @@ class DockerSandbox:
     ) -> Output:
         return self._run(
             args, log, networked=True, minutes=minutes, prompt=prompt, writable=writable,
-            secrets=self.secrets,
+            secrets=self.secrets, questions=writable and self.on_question is not None,
         )  # fmt: skip
 
     def _run(
@@ -128,6 +146,7 @@ class DockerSandbox:
         prompt: str = "",
         writable: bool = True,
         secrets: dict[str, str] | None = None,
+        questions: bool = False,
     ) -> Output:
         name = f"{self.prefix}-{uuid.uuid4().hex[:8]}"
         mode = "rw" if writable else "ro"
@@ -148,6 +167,15 @@ class DockerSandbox:
             url = f"http://{self.proxy}:8888"
             for var in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
                 cmd += ["-e", f"{var}={url}"]
+        if questions:
+            client = self.run_dir / "scout"  # a copy, since installing may drop the execute bit
+            client.write_text(resources.files(__package__).joinpath("docker/scout.py").read_text())
+            client.chmod(0o755)
+            cmd += [
+                "-v", f"{client}:/usr/local/bin/scout:ro",
+                "-v", f"{self.run_dir / 'ask'}:/ask:rw",
+                "-v", f"{self.run_dir / 'answers'}:/answers:ro",
+            ]  # fmt: skip
         env = dict(os.environ)
         for key in SECRETS:
             env.pop(key, None)
@@ -162,6 +190,8 @@ class DockerSandbox:
         errors = log.with_name(log.name + ".err")
         with log.open("wb") as out, errors.open("wb") as err:
             p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=err, env=env)
+            if questions:
+                threading.Thread(target=self._answer_questions, args=(p, name), daemon=True).start()
             try:
                 assert p.stdin is not None
                 with contextlib.suppress(BrokenPipeError):
@@ -179,6 +209,35 @@ class DockerSandbox:
         if errors.stat().st_size:
             text += "\n" + tail(errors)
         return Output(p.returncode, text, timed_out)
+
+    def _answer_questions(self, p: subprocess.Popen[bytes], name: str) -> None:
+        """Serve the `scout` command while the session runs, one question at a time."""
+        assert self.on_question is not None
+
+        def look(command: list[str]) -> str:
+            # Runs in the session's own container, so it can reach nothing the session cannot.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                r = subprocess.run(
+                    ["docker", "exec", name, *command], capture_output=True, timeout=20
+                )
+                return r.stdout[:200_000].decode("utf-8", errors="replace")
+            return ""
+
+        while p.poll() is None:
+            for path in (self.run_dir / "ask").iterdir():
+                if not re.fullmatch(r"[0-9a-f]{32}", path.name):
+                    continue
+                try:
+                    question = read_untrusted(path, 4000)
+                    path.unlink()
+                except OSError:
+                    continue
+                try:
+                    answer = self.on_question(question, look)
+                except Exception as e:  # the session can always search by itself
+                    answer = f"The scout is not available ({type(e).__name__}). Search yourself."
+                write_atomic(self.run_dir / "answers" / path.name, answer)
+            time.sleep(0.3)
 
     def _wait(self, p: subprocess.Popen[bytes], name: str, seconds: float) -> bool:
         """Wait for the process, freezing it during standby. Frozen time does not count."""

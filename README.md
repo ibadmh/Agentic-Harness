@@ -19,7 +19,7 @@ your design -> plan (Opus) -> you approve
  all tasks done -> review (Opus) -> blocking findings become tasks, once -> branch + report
 ```
 
-A local model in [Ollama](https://ollama.com) acts as a scout: it finds the files a task needs and shortens long logs, so the paid models read less. It never edits code, and runs work without it.
+A local model in [Ollama](https://ollama.com) acts as a scout: it finds the files a task needs, shortens long logs, and answers search questions that Claude asks with a `scout` command while it builds. That way the paid models read less. It never edits code, and runs work without it.
 
 ## The ideas behind it
 

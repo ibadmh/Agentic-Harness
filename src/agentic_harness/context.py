@@ -71,8 +71,12 @@ def task_packet(
     files: dict[str, str],
     failure: str = "",
 ) -> str:
+    has_scout = cfg.roles["scout"].provider != "none"
     instructions = template(
-        kind, acceptance=", ".join(task.acceptance), commands=commands(cfg, task)
+        kind,
+        acceptance=", ".join(task.acceptance),
+        commands=commands(cfg, task),
+        scout=template("scout") + "\n" if has_scout else "",
     )
     return packet(
         instructions,

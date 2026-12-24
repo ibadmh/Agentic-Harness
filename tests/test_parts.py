@@ -104,6 +104,20 @@ def test_scout_reads_only_real_tracked_files(make, monkeypatch):
     assert "test_base" in tool_results[2]
 
 
+def test_scout_answers_with_what_it_found(monkeypatch):
+    call = {"function": {"name": "search", "arguments": {"text": "LIMIT"}}}
+    replies = [{"tool_calls": [call]}, {"content": " a.py:1 "}]
+    seen = []
+
+    def chat(self, messages, **_):
+        seen.append(list(messages))
+        return replies.pop(0)
+
+    monkeypatch.setattr(OllamaScout, "_chat", chat)
+    answer = OllamaScout(parse("")).answer("Where?", lambda command: "./a.py:1:LIMIT = 5")
+    assert answer == "a.py:1" and "LIMIT = 5" in seen[-1][-1]["content"]
+
+
 def test_state_survives_a_round_trip(make):
     engine, _ = make(task("a"), task("b", "a"))
     assert Run.load(engine.run.dir).state == engine.run.state

@@ -29,6 +29,23 @@ def box(tmp_path):
         yield sandbox
 
 
+def test_scout_command(box):
+    log = box.run_dir / "log"
+    (box.run_dir / "work" / "a.py").write_text("LIMIT = 5\n")
+    box.on_question = lambda q, look: q + " -> " + look(["grep", "-rn", "LIMIT", "."])
+    script = "scout where is LIMIT; touch /answers/x || echo no; ln -s /etc/passwd /ask/" + "a" * 32
+    out = box.agent(["bash", "-c", script + "; sleep 1"], "", log, writable=True, minutes=1)
+    assert "where is LIMIT -> ./a.py:1:LIMIT = 5" in out.text and "no" in out.text
+    assert not list((box.run_dir / "answers").glob("a" * 32))
+
+    def broken(question, look):
+        raise ConnectionRefusedError
+
+    box.on_question = broken
+    out = box.agent(["scout", "x"], "", log, writable=True, minutes=1)
+    assert "Search yourself" in out.text
+
+
 def test_walls(box, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "from-the-host")
     log = box.run_dir / "log"
