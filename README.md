@@ -11,12 +11,12 @@ your design -> plan (Opus) -> you approve
                                   |
    .------------------------------'
    v
- tests (Opus) -> build (Sonnet) -> check (plain code) -> commit -> next task
+ tests -> build (both Sonnet) -> check (plain code) -> commit -> next task
                      ^                  |
                      '------ fails -----'   3 retries, then one try by Opus,
                                             then the task is left for you
 
- all tasks done -> review (Opus) -> blocking findings become tasks, once -> branch + report
+ all tasks done -> review (Opus) -> blocking findings become tasks -> branch + report
 ```
 
 A local model in [Ollama](https://ollama.com) acts as a scout: it answers search questions that Claude asks with a `scout` command while it works, and shortens long logs. That way the paid models read less. It never edits code, and runs work without it.
