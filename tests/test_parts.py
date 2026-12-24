@@ -13,7 +13,7 @@ from agentic_harness.config import ConfigError, parse
 from agentic_harness.context import FAILURE_CHARS, shorten_log
 from agentic_harness.gate import acceptance_commands
 from agentic_harness.sandbox import Output
-from agentic_harness.scout import OllamaScout
+from agentic_harness.scout import OllamaScout, look_up
 from agentic_harness.state import PlanError, Run, check_plan
 
 
@@ -92,6 +92,30 @@ def test_scout_answers_with_what_it_found(monkeypatch):
     monkeypatch.setattr(OllamaScout, "_chat", chat)
     answer = OllamaScout(parse("")).answer("Where?", lambda command: "./a.py:1:LIMIT = 5")
     assert answer == "a.py:1" and "LIMIT = 5" in seen[-1][-1]["content"]
+
+
+def test_scout_can_read_past_the_start_of_a_long_file():
+    def look(command):
+        return "\n".join(f"{n} x" for n in range(1, 401))
+
+    first = look_up(look, "read_file", {"path": "a.py"})
+    assert "start=151" in first and "\n151 x" not in first
+    rest = look_up(look, "read_file", {"path": "a.py", "start": 301})
+    assert rest.startswith("301 x") and rest.endswith("400 x")
+
+
+def test_scout_that_repeats_itself_still_answers_the_question(monkeypatch):
+    """The real model read one file eight times, until its question fell out of the context."""
+    call = {"function": {"name": "read_file", "arguments": {"path": "a.py"}}}
+    looks, last = [], []
+
+    def chat(self, messages, **extra):
+        last[:] = messages
+        return {"tool_calls": [call]} if extra else {"content": "a.py:1"}
+
+    monkeypatch.setattr(OllamaScout, "_chat", chat)
+    assert OllamaScout(parse("")).answer("Where?", lambda c: looks.append(c) or "1 x") == "a.py:1"
+    assert len(looks) == 1 and "Where?" in last[-1]["content"]
 
 
 def test_state_survives_a_round_trip(make):

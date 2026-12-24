@@ -31,6 +31,8 @@ class NoScout:
 
 ANSWER_SECONDS = 60  # a paid model is waiting, so stop looking around after this
 
+READ_LINES = 150
+
 SKIP = ("node_modules", ".git", "dist", ".venv", "__pycache__")
 
 
@@ -44,17 +46,28 @@ def look_up(look: Look, name: str, args: dict[str, Any]) -> str:
     if name == "search":
         skip = [f"--exclude-dir={d}" for d in SKIP]
         text = str(args.get("text", ""))
-        return (
-            look(["grep", "-rnIiF", "-m", "8", *skip, "-e", text, "."])[:5000] or "no lines match"
-        )
+        for kind in ("-E", "-F"):  # as a pattern, or as plain text such as `f(`
+            if found := look(["grep", "-rnIi", kind, "-m", "8", *skip, "-e", text, "."]):
+                return found if len(found) <= 5000 else found[:5000] + "\n[cut: be more specific]"
+        return "no lines match"
     if name == "read_file":
         # Numbered lines, because the answer has to say where things are.
         path = "./" + str(args.get("path", "")).removeprefix("./")
-        return look(["cat", "-n", path])[:12_000] or "error: no such file"
+        lines = look(["cat", "-n", path]).splitlines()
+        try:
+            start = max(int(args.get("start") or 1), 1)
+        except ValueError:
+            start = 1
+        part = lines[start - 1 : start - 1 + READ_LINES]
+        if not part:
+            return f"error: no such file, or it ends before line {start}"
+        last = start - 1 + len(part)
+        more = f"\n[cut: the file has more; read on with start={last + 1}]"
+        return "\n".join(part)[:12_000] + (more if last < len(lines) else "")
     return f"error: unknown tool {name}"
 
 
-def _tool(name: str, description: str, argument: str) -> dict[str, Any]:
+def _tool(name: str, description: str, argument: str, **more: Any) -> dict[str, Any]:
     return {
         "type": "function",
         "function": {
@@ -63,7 +76,7 @@ def _tool(name: str, description: str, argument: str) -> dict[str, Any]:
             "parameters": {
                 "type": "object",
                 "required": [argument],
-                "properties": {argument: {"type": "string"}},
+                "properties": {argument: {"type": "string"}, **more},
             },
         },
     }
@@ -71,8 +84,13 @@ def _tool(name: str, description: str, argument: str) -> dict[str, Any]:
 
 TOOLS = [
     _tool("list_files", "List tracked files whose path contains this text.", "contains"),
-    _tool("search", "Find lines containing this exact text.", "text"),
-    _tool("read_file", "Read the start of one file.", "path"),
+    _tool("search", "Find lines that match this text or regular expression, in any case.", "text"),
+    _tool(
+        "read_file",
+        f"Read {READ_LINES} lines of one file, from line `start`.",
+        "path",
+        start={"type": "integer"},
+    ),
 ]
 
 
@@ -110,18 +128,26 @@ class OllamaScout:
             }
         ]
         end = time.monotonic() + ANSWER_SECONDS
+        room = self.num_ctx * 2  # characters; past the context size Ollama drops the oldest text
+        asked: set[str] = set()
         for _ in range(self.role.max_turns):
             reply = self._chat(messages, tools=TOOLS)
             messages.append(reply)
             calls = reply.get("tool_calls") or []
             for call in calls:
                 f = call["function"]
-                result = look_up(look, f["name"], f.get("arguments") or {})
+                if (key := json.dumps(f, sort_keys=True)) in asked:
+                    result = "You already have this result above. Answer, or look elsewhere."
+                else:
+                    asked.add(key)
+                    result = look_up(look, f["name"], f.get("arguments") or {})[: max(room, 0)]
+                room -= len(result)
                 messages.append({"role": "tool", "tool_name": f["name"], "content": result})
-            if not calls or time.monotonic() > end:
+            if not calls or room <= 0 or time.monotonic() > end:
                 break
         if messages[-1].get("role") == "tool" or not messages[-1].get("content"):
-            messages.append({"role": "user", "content": "Stop looking and answer now."})
+            last = f"Stop looking. From what you found, answer this now: {question}"
+            messages.append({"role": "user", "content": last})
             messages.append(self._chat(messages))
         return str(messages[-1]["content"]).strip()[:4000] or "The scout found no answer."
 
