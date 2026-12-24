@@ -1,0 +1,14 @@
+# Copy to ~/.config/systemd/user/, then:
+#   systemctl --user enable --now agentic-harness
+#   loginctl enable-linger $USER      (so that it starts without anyone signing in)
+[Unit]
+Description=agentic-harness worker
+
+[Service]
+ExecStart=%h/.local/bin/agentic-harness work --forever
+Restart=always
+RestartSec=30
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target

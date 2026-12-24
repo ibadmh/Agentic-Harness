@@ -1,0 +1,366 @@
+"""The command line: plan, approve, work, status, deliver."""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+from collections import Counter
+from importlib import resources
+from pathlib import Path
+from types import FrameType
+
+from . import __version__
+from .claude import ClaudeCode
+from .config import Config, ConfigError, parse
+from .engine import Engine, Paused
+from .repo import GitError, Repo, git
+from .sandbox import SECRETS, DockerSandbox, SandboxError
+from .scout import make_scout
+from .standby import Standby
+from .state import DONE, NEEDS_HUMAN, QUEUED, Run, RunState
+
+STARTER = """\
+# agentic-harness settings for this project. See default.toml in the harness for every option.
+
+[gate]
+setup = ["uv venv --allow-existing /deps/venv", "uv pip install -r requirements.txt"]
+setup_inputs = ["requirements.txt"]
+
+[[gate.checks]]
+name = "tests"
+run = "pytest -q"
+
+[[gate.acceptance]]
+pattern = "*test_*.py"
+run = "pytest -q {files}"
+"""
+
+
+def home() -> Path:
+    return Path(os.environ.get("AGENTIC_HARNESS_HOME", "~/.agentic-harness")).expanduser()
+
+
+def settings(project: Path | None) -> Config:
+    machine = home() / "config.toml"
+    return parse(
+        project.read_text(encoding="utf-8") if project else "",
+        machine.read_text(encoding="utf-8") if machine.is_file() else "",
+    )
+
+
+def secrets() -> dict[str, str]:
+    """The Claude sign-in, from the environment or from a file only its owner can read."""
+    found = {k: os.environ[k] for k in SECRETS if os.environ.get(k)}
+    path = home() / "credentials"
+    if path.is_file():
+        if path.stat().st_mode & 0o077:
+            raise SystemExit(f"{path} is readable by others. Fix it with: chmod 600 {path}")
+        for line in path.read_text().splitlines():
+            key, _, value = line.partition("=")
+            if key.strip() in SECRETS and value.strip():
+                found.setdefault(key.strip(), value.strip())
+    return dict(list(found.items())[:1])  # one sign-in is enough; the plan's token comes first
+
+
+def runs() -> list[Path]:
+    folder = home() / "runs"
+    return sorted(p.parent for p in folder.glob("*/run.json")) if folder.is_dir() else []
+
+
+def find(name: str | None) -> Path:
+    all_runs = runs()
+    if name is None and all_runs:
+        return all_runs[-1]
+    for path in all_runs:
+        if path.name == name:
+            return path
+    raise SystemExit(f"no such run: {name}" if name else "there are no runs yet")
+
+
+def lock() -> object:
+    """Only one harness process works at a time: the PC has memory for one container."""
+    home().mkdir(parents=True, exist_ok=True, mode=0o700)
+    handle = (home() / "lock").open("w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise SystemExit("another harness process is already working") from None
+    return handle
+
+
+def with_engine(folder: Path, action: str) -> bool:
+    """Open a run, do one thing with it, and record why if it had to stop."""
+    run = Run.load(folder)
+    cfg = settings(folder / "config.toml")
+    login = secrets()
+    if not login:
+        raise SystemExit(f"no Claude sign-in found; see README.md, or run: {sys.argv[0]} doctor")
+    standby = Standby(cfg.standby_file)
+    sandbox = DockerSandbox(cfg, folder, standby, login)
+    standby.wait(run.event)
+    try:
+        with sandbox.running():
+            engine = Engine(
+                cfg, run, Repo(folder), sandbox, ClaudeCode(sandbox), make_scout(cfg), standby
+            )
+            if action == "plan":
+                differences = engine.plan()
+                (folder / "plan.md").write_text(plan_text(run, differences), encoding="utf-8")
+            else:
+                engine.execute()
+        return True
+    except (Paused, SandboxError, GitError) as e:
+        if action != "plan":
+            run.state.status = "paused"
+        run.state.note = str(e)[:4000]
+        run.save()
+        run.event("paused", reason=str(e)[:400])
+        return False
+
+
+def plan_text(run: Run, differences: list[str]) -> str:
+    lines = [f"# Plan for {run.state.id}", "", run.state.goal, ""]
+    if differences:
+        lines += ["## Where the repo and the design differ", ""]
+        lines += [f"- {d}" for d in differences] + [""]
+    lines += ["## Tasks, in order", ""]
+    for t in run.state.tasks:
+        after = f" (after {', '.join(t.depends_on)})" if t.depends_on else ""
+        lines += [f"### {t.id}: {t.title}{after}", "", t.description, ""]
+        lines += [f"- {c}" for c in t.criteria] + [""]
+    return "\n".join(lines)
+
+
+# -- commands --------------------------------------------------------------------------------
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    path = Path(args.repo) / "harness.toml"
+    if path.exists():
+        raise SystemExit(f"{path} already exists")
+    path.write_text(STARTER)
+    print(f"wrote {path}; edit it to match the project's own commands")
+    return 0
+
+
+def cmd_build_image(args: argparse.Namespace) -> int:
+    cfg = settings(Path(args.config) if args.config else None)
+    text = resources.files(__package__).joinpath("docker/Dockerfile").read_text()
+    return subprocess.run(["docker", "build", "-t", cfg.image, "-"], input=text.encode()).returncode
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    cfg = settings(Path(args.config) if args.config else None)
+    ok = True
+
+    def report(name: str, good: bool, fix: str, required: bool = True) -> None:
+        nonlocal ok
+        ok = ok and (good or not required)
+        mark = "ok  " if good else ("FAIL" if required else "warn")
+        print(f"{mark} {name}" + ("" if good else f": {fix}"))
+
+    def works(*cmd: str) -> bool:
+        try:
+            return subprocess.run(cmd, capture_output=True).returncode == 0
+        except FileNotFoundError:
+            return False
+
+    report("git", works("git", "--version"), "install git")
+    report("docker", works("docker", "info"), "start Docker, and add yourself to its group")
+    report(
+        "sandbox image",
+        works("docker", "image", "inspect", cfg.image),
+        "agentic-harness build-image",
+    )
+    report(
+        "Claude sign-in", bool(secrets()),
+        f"run `claude setup-token`, then put CLAUDE_CODE_OAUTH_TOKEN=... in {home()}/credentials",
+    )  # fmt: skip
+    try:
+        with urllib.request.urlopen(cfg.ollama_url + "/api/tags", timeout=5) as r:
+            models = [m["name"] for m in json.load(r)["models"]]
+        report("scout model", cfg.roles["scout"].model in models, "ollama pull it", False)
+    except OSError:
+        report("Ollama", False, f"not reachable at {cfg.ollama_url}; runs work without it", False)
+    return 0 if ok else 1
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    source = Path(args.repo).resolve()
+    config = Path(args.config) if args.config else source / "harness.toml"
+    if not config.is_file():
+        raise SystemExit(f"{config} not found; create one with: agentic-harness init {source}")
+    config_text = config.read_text(encoding="utf-8")
+    cfg = settings(config)
+    if not cfg.acceptance:
+        raise SystemExit("harness.toml needs at least one [[gate.acceptance]] rule")
+    design = "\n\n".join(Path(p).read_text(encoding="utf-8") for p in args.design)
+    base = git("rev-parse", "--verify", f"{args.base}^{{commit}}", cwd=source).strip()
+    if git("status", "--porcelain", cwd=source).strip():
+        print(f"note: uncommitted changes in {source} are not part of this run", file=sys.stderr)
+    name = re.sub(r"[^a-z0-9]+", "-", (args.name or source.name).lower()).strip("-")[:30]
+    ident = f"{time.strftime('%Y%m%d-%H%M%S')}-{name}"
+    held = lock()
+    folder = home() / "runs" / ident
+    state = RunState(id=ident, source=str(source), base=base, branch=f"harness/{ident}")
+    Run.create(folder, state, design, config_text)
+    Repo.copy(source, folder, base, state.branch)
+    done = with_engine(folder, "plan")
+    del held
+    if not done:
+        return 1
+    print(f"\nPlan: {folder / 'plan.md'}\nStart it with: agentic-harness approve {ident}")
+    if args.yes:
+        approve(folder)
+    return 0
+
+
+def approve(folder: Path) -> None:
+    run = Run.load(folder)
+    if run.state.status not in {"planned", "paused", "finished"} or not run.state.tasks:
+        raise SystemExit(f"{folder.name} is {run.state.status}; there is nothing to approve")
+    for t in run.state.tasks:
+        if t.status == NEEDS_HUMAN:  # approving again gives stuck tasks another chance
+            t.status, t.attempts, t.note = QUEUED, 0, ""
+            run.state.reviewed = False
+    run.state.status = "approved"
+    run.save()
+    print(f"approved {folder.name}; `agentic-harness work` will run it")
+
+
+def cmd_approve(args: argparse.Namespace) -> int:
+    approve(find(args.run))
+    return 0
+
+
+def cmd_work(args: argparse.Namespace) -> int:
+    """Finish approved runs, oldest first. As a service, this is what survives a restart."""
+
+    def stop(_signal: int, _frame: FrameType | None) -> None:
+        raise SystemExit(143)  # unwinds normally, so containers are cleaned up
+
+    signal.signal(signal.SIGTERM, stop)
+    held = lock()
+    while True:
+        ready = [p for p in runs() if Run.load(p).state.status == "approved"]
+        if ready:
+            if with_engine(ready[0], "execute"):
+                try:
+                    deliver(ready[0])
+                except GitError as e:
+                    print(f"could not deliver {ready[0].name}: {e}", file=sys.stderr)
+        elif args.forever:
+            time.sleep(10)
+        else:
+            break
+    del held
+    return 0
+
+
+def report_text(run: Run) -> str:
+    s = run.state
+    done = [t for t in s.tasks if t.status == DONE]
+    lines = [f"# Report for {s.id}", "", f"Status: {s.status}. {len(done)} of {len(s.tasks)} "
+             f"tasks done, about ${s.spend_usd:.2f} at API prices.", ""]  # fmt: skip
+    if s.note:
+        lines += [s.note, ""]
+    if s.baseline_failing:
+        names = ", ".join(s.baseline_failing)
+        lines += [f"These checks already failed before the run, so they were not used: {names}", ""]
+    if stuck := [t for t in s.tasks if t.status == NEEDS_HUMAN]:
+        lines += ["## Needs you", ""]
+        lines += [f"### {t.id}: {t.title}\n\n```\n{t.note}\n```\n" for t in stuck]
+    if waiting := [t for t in s.tasks if t.status == QUEUED]:
+        lines += ["## Not started", ""] + [f"- {t.id}: {t.title}" for t in waiting] + [""]
+    if done:
+        lines += ["## Done", ""]
+        for t in done:
+            extra = f" {t.note}" if t.note else ""
+            lines.append(f"- {t.id}: {t.title} ({t.attempts} tries, {t.commit[:8]}).{extra}")
+        lines.append("")
+    reviews = sorted(run.dir.glob("review-*.json"))
+    if reviews:
+        review = json.loads(reviews[-1].read_text())
+        lines += ["## Last review", "", review["summary"], ""]
+        lines += [
+            f"- {f['severity']}: {f['title']} ({f['file']}). {f['problem']}"
+            for f in review["findings"]
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def deliver(folder: Path) -> None:
+    run = Run.load(folder)
+    (folder / "report.md").write_text(report_text(run), encoding="utf-8")
+    Repo(folder).deliver(Path(run.state.source), run.state.branch)
+    print(f"branch {run.state.branch} is in {run.state.source}; nothing was merged or pushed")
+    print(f"report: {folder / 'report.md'}")
+
+
+def cmd_deliver(args: argparse.Namespace) -> int:
+    deliver(find(args.run))
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    if args.run is None:
+        for path in runs():
+            s = Run.load(path).state
+            counts = Counter(t.status for t in s.tasks)
+            detail = ", ".join(f"{n} {k}" for k, n in counts.items())
+            print(f"{s.id}  {s.status}  {detail or 'no plan yet'}  ${s.spend_usd:.2f}")
+        return 0
+    print(report_text(Run.load(find(args.run))))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="agentic-harness", description=__doc__)
+    parser.add_argument("--version", action="version", version=__version__)
+    sub = parser.add_subparsers(required=True, metavar="command")
+
+    p = sub.add_parser("init", help="write a starter harness.toml into a repo")
+    p.add_argument("repo")
+    p.set_defaults(func=cmd_init)
+    p = sub.add_parser("build-image", help="build the sandbox image")
+    p.add_argument("--config")
+    p.set_defaults(func=cmd_build_image)
+    p = sub.add_parser("doctor", help="check that everything a run needs is there")
+    p.add_argument("--config")
+    p.set_defaults(func=cmd_doctor)
+    p = sub.add_parser("plan", help="turn a design into tasks")
+    p.add_argument("repo")
+    p.add_argument("--design", action="append", required=True, help="a text file; repeatable")
+    p.add_argument("--config", help="defaults to harness.toml in the repo")
+    p.add_argument("--base", default="HEAD", help="branch or commit to start from")
+    p.add_argument("--name")
+    p.add_argument("--yes", action="store_true", help="approve the plan without reading it")
+    p.set_defaults(func=cmd_plan)
+    p = sub.add_parser("approve", help="allow a plan to run, or resume a paused run")
+    p.add_argument("run", nargs="?")
+    p.set_defaults(func=cmd_approve)
+    p = sub.add_parser("work", help="run everything that is approved")
+    p.add_argument("--forever", action="store_true", help="keep waiting for more (for a service)")
+    p.set_defaults(func=cmd_work)
+    p = sub.add_parser("status", help="list runs, or show one in detail")
+    p.add_argument("run", nargs="?")
+    p.set_defaults(func=cmd_status)
+    p = sub.add_parser("deliver", help="copy the branch so far into the source repo")
+    p.add_argument("run", nargs="?")
+    p.set_defaults(func=cmd_deliver)
+
+    args = parser.parse_args(argv)
+    try:
+        code: int = args.func(args)
+        return code
+    except (ConfigError, GitError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1

@@ -1,0 +1,104 @@
+import json
+
+import pytest
+from conftest import CONFIG, task
+
+from agentic_harness.claude import NeedsPerson, Outage, read_answer
+from agentic_harness.config import ConfigError, parse
+from agentic_harness.context import FAILURE_CHARS, shorten_log
+from agentic_harness.gate import acceptance_commands
+from agentic_harness.sandbox import Output
+from agentic_harness.scout import OllamaScout
+from agentic_harness.state import PlanError, Run, check_plan
+
+
+def test_misspelled_setting_is_an_error():
+    with pytest.raises(ConfigError, match="limits.retrys"):
+        parse("[limits]\nretrys = 2\n")
+
+
+def test_project_settings_win_over_the_machine():
+    cfg = parse("[limits]\nretries = 1\n", '[limits]\nretries = 5\n[standby]\nfile = "/x"\n')
+    assert cfg.retries == 1 and str(cfg.standby_file) == "/x"
+
+
+def test_one_line_changes_a_role_model():
+    cfg = parse('[roles.builder]\nmodel = "claude-haiku-5-5"\n')
+    assert cfg.roles["builder"].model == "claude-haiku-5-5"
+    assert cfg.roles["builder"].max_turns == parse("").roles["builder"].max_turns
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"files": ["../x.py"]}, "not a path inside"),
+        ({"files": [".git/hooks/x"]}, "not a path inside"),
+        ({"acceptance": ["notes.md"]}, "no test command"),
+        ({"acceptance": []}, "no acceptance"),
+        ({"depends_on": ["b"]}, "circle"),
+    ],
+)
+def test_bad_plans_are_refused(change, message):
+    a, b = task("a"), task("b", "a")
+    for key, value in change.items():
+        setattr(a, key, value)
+    with pytest.raises(PlanError, match=message):
+        check_plan([a, b], ["test_*.py"])
+
+
+def result(**extra):
+    return Output(0, "noise\n" + json.dumps({"type": "result", "subtype": "success", **extra}))
+
+
+def test_answers_are_sorted_by_whose_fault_a_failure_is():
+    ok = read_answer(result(structured_output={"summary": "s"}, total_cost_usd=0.5))
+    assert ok.data == {"summary": "s"} and ok.cost_usd == 0.5
+    assert read_answer(result(subtype="error_max_turns")).data is None
+    with pytest.raises(Outage):
+        read_answer(result(is_error=True, result="You've hit your session limit"))
+    with pytest.raises(NeedsPerson):
+        read_answer(result(is_error=True, result="Invalid API key · Please run /login"))
+    assert "memory" in read_answer(Output(137, "")).problem
+    with pytest.raises(Outage):
+        read_answer(Output(1, "connection reset"))
+
+
+def test_long_logs_keep_both_ends():
+    text = shorten_log("FIRST " + "x" * 50_000 + " LAST")
+    assert text.startswith("FIRST") and text.endswith("LAST")
+    assert len(text) < FAILURE_CHARS + 100
+
+
+def test_file_names_are_quoted_for_the_shell():
+    t = task("a")
+    t.acceptance = ["test_a b;rm.py"]
+    assert acceptance_commands(parse(CONFIG), t)[0].endswith("'test_a b;rm.py'")
+
+
+def test_scout_reads_only_real_tracked_files(make, monkeypatch):
+    engine, _ = make(task("a"))
+    (engine.repo.work / "secret.py").symlink_to("/etc/passwd")
+    engine.repo.stage()
+    replies = [
+        {"tool_calls": [{"function": {"name": "read_file", "arguments": {"path": p}}}]}
+        for p in ("secret.py", "../../run.json", "test_base.py")
+    ]
+    files = [{"path": "test_base.py", "why": "a\nb"}, {"path": "made_up.py", "why": "x"}]
+    replies += [{"content": ""}, {"content": json.dumps({"files": files})}]
+    seen = []
+
+    def chat(self, messages, **_):
+        seen.append(list(messages))
+        return replies.pop(0)
+
+    monkeypatch.setattr(OllamaScout, "_chat", chat)
+    found = OllamaScout(parse("")).map(engine.run.state.tasks[0], engine.repo)
+    assert found == {"test_base.py": "a b"}
+    tool_results = [m["content"] for m in seen[-1] if m.get("role") == "tool"]
+    assert tool_results[0].startswith("error") and tool_results[1].startswith("error")
+    assert "test_base" in tool_results[2]
+
+
+def test_state_survives_a_round_trip(make):
+    engine, _ = make(task("a"), task("b", "a"))
+    assert Run.load(engine.run.dir).state == engine.run.state

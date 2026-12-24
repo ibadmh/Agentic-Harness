@@ -1,0 +1,86 @@
+# Defaults for every setting. A project's own harness.toml overrides only what it names.
+
+# One table per role. To try another model, change `model` (and `provider` if needed).
+[roles.planner]     # turns the design into tasks
+provider = "claude"
+model = "claude-opus-5-6"
+effort = "high"
+max_turns = 80
+max_budget_usd = 8.0
+timeout_minutes = 60
+
+[roles.tester]      # writes a task's acceptance tests before the task is built
+provider = "claude"
+model = "claude-opus-5-6"
+effort = "medium"
+max_turns = 40
+max_budget_usd = 2.0
+timeout_minutes = 30
+
+[roles.builder]     # writes the code for one task
+provider = "claude"
+model = "claude-sonnet-5-6"
+effort = "medium"
+max_turns = 80
+max_budget_usd = 3.0
+timeout_minutes = 45
+
+[roles.escalation]  # one last try after the builder runs out of retries
+provider = "claude"
+model = "claude-opus-5-6"
+effort = "high"
+max_turns = 80
+max_budget_usd = 5.0
+timeout_minutes = 60
+
+[roles.reviewer]    # compares the finished branch with the design
+provider = "claude"
+model = "claude-opus-5-6"
+effort = "high"
+max_turns = 80
+max_budget_usd = 8.0
+timeout_minutes = 60
+
+[roles.scout]       # finds relevant files and shortens logs; read only
+provider = "ollama" # "none" turns it off
+model = "qwen3.5:9b"
+max_turns = 12
+timeout_minutes = 5
+
+[ollama]
+url = "http://127.0.0.1:11434"
+num_ctx = 16384
+
+[limits]
+retries = 3             # builder retries after the first attempt
+review_rounds = 1       # times the reviewer's blocking findings become new tasks
+run_budget_usd = 150.0  # the run pauses when estimated spend reaches this
+outage_hours = 12.0     # how long to wait out usage limits and network failures
+
+[sandbox]
+image = "agentic-harness-sandbox:0.1"
+memory = "2g"
+cpus = 4.0
+pids = 512
+label = "agentic-harness=1"
+# The only hosts a container with network access can reach.
+allow_hosts = [
+  "api.anthropic.com",
+  "registry.npmjs.org",
+  "pypi.org",
+  "files.pythonhosted.org",
+]
+
+[gate]
+setup = []         # installs dependencies; has network, has no credentials
+setup_inputs = []  # setup runs again when one of these files changes
+timeout_minutes = 20
+# [[gate.checks]]      every check runs after every task
+# name = "tests"
+# run = "pytest -q"
+# [[gate.acceptance]]  runs a task's own tests; the first matching pattern wins
+# pattern = "*.py"
+# run = "pytest -q {files}"
+
+[standby]
+file = ""          # while this file exists, no new work starts
