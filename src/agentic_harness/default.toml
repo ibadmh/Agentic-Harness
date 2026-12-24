@@ -55,7 +55,7 @@ num_ctx = 16384
 retries = 3             # builder retries after the first attempt
 review_rounds = 2       # times the reviewer's blocking findings become new tasks
 run_budget_usd = 150.0  # the run pauses when estimated spend reaches this
-outage_hours = 12.0     # how long to wait out usage limits and network failures
+outage_hours = 12.0     # how long to wait out network failures; usage limits are always waited out
 
 [sandbox]
 image = "agentic-harness-sandbox:0.1"

@@ -1,9 +1,10 @@
 import os
+import time
 
 import pytest
 from conftest import CONFIG, task, write
 
-from agentic_harness.claude import Answer, NeedsPerson, Outage
+from agentic_harness.claude import Answer, NeedsPerson, Outage, UsageLimit
 from agentic_harness.cli import report_text
 from agentic_harness.engine import Paused
 from agentic_harness.repo import Repo, git
@@ -134,6 +135,31 @@ def test_outage_is_waited_out_and_costs_no_attempt(make):
     agent.then("reviewer", lambda w: None)
     engine.execute()
     assert engine.run.state.tasks[0].attempts == 1
+
+
+def test_usage_limit_is_waited_out_however_long_it_lasts(make):
+    engine, agent = make(task("a"))
+    slept = []
+    engine.sleep = slept.append
+    for _ in range(200):  # over a day of being told to wait
+        agent.then("tester", raises(UsageLimit("You've hit your weekly limit", time.time() + 9e5)))
+    agent.then("tester", write(test_a=TEST_A)).then("builder", write(a=GOOD_A))
+    agent.then("reviewer", lambda w: None)
+    engine.execute()
+    assert engine.run.state.tasks[0].attempts == 1 and max(slept) <= 600
+
+
+def test_paid_credits_stop_the_run_but_keep_the_work(make):
+    engine, agent = make(task("a"))
+
+    def paid(work):
+        write(test_a=TEST_A)(work)
+        return Answer({"summary": "ok", "test_problem": ""}, "", 1.0, paid_credits=True)
+
+    agent.then("tester", paid)
+    with pytest.raises(Paused, match="paid usage credits"):
+        engine.execute()
+    assert engine.run.state.spend_usd == 1.0
 
 
 def test_expired_sign_in_pauses_the_run(make):

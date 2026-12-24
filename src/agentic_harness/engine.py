@@ -16,7 +16,7 @@ from collections.abc import Callable
 from pathlib import PurePosixPath
 from typing import Any
 
-from .claude import Agent, Answer, NeedsPerson, Outage
+from .claude import Agent, Answer, NeedsPerson, Outage, UsageLimit
 from .config import Config
 from .context import packet, rules, save_packet, shorten_log, task_packet, template
 from .gate import Gate
@@ -96,6 +96,7 @@ class Engine:
         self.cfg, self.run, self.repo = cfg, run, repo
         self.agent, self.scout, self.standby, self.sleep = agent, scout, standby, sleep
         self.gate = Gate(cfg, run, repo, sandbox)
+        self.paid_credits = False
 
     # -- talking to models -------------------------------------------------------------------
 
@@ -108,6 +109,11 @@ class Engine:
             self.standby.wait(self.run.event)
             if self.run.state.spend_usd >= self.cfg.run_budget_usd:
                 raise Paused(f"estimated spend reached ${self.cfg.run_budget_usd:g}")
+            if self.paid_credits:
+                raise Paused(
+                    "your plan's limit is reached and Claude is now using paid usage credits. Turn "
+                    "them off in Claude's usage settings, then approve the run again"
+                )
             self.run.event("ask", role=role, packet=name)
             log = self.run.dir / "logs" / f"{name}.json"
             try:
@@ -116,6 +122,14 @@ class Engine:
                 )
             except NeedsPerson as e:
                 raise Paused(str(e)) from e
+            except UsageLimit as e:
+                # Asking again is free. It notices a limit that was reset early.
+                left = e.resets_at - time.time()
+                pause = min(max(left + 30, 60), 600) if e.resets_at else 600
+                self.run.event("usage_limit", hours_left=round(max(left, 0) / 3600, 1),
+                               reason=str(e)[:200])  # fmt: skip
+                self.sleep(pause)
+                continue
             except (Outage, SandboxError) as e:
                 if self.standby.active():
                     continue  # a pause for a game cut the session off
@@ -128,6 +142,10 @@ class Engine:
                 continue
             self.run.state.spend_usd += answer.cost_usd
             self.run.save()
+            self.paid_credits = answer.paid_credits
+            if answer.plan_used is not None:
+                self.run.event("plan_usage", used=f"{answer.plan_used:.0%}",
+                               spend=round(self.run.state.spend_usd, 2))  # fmt: skip
             return answer
 
     def ask_scout[T](self, question: Callable[[], T], otherwise: T) -> T:

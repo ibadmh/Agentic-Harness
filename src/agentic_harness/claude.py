@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -19,6 +21,14 @@ class Outage(RuntimeError):
     """A usage limit or network failure. The task did nothing wrong, so it is tried again."""
 
 
+class UsageLimit(Outage):
+    """The plan's usage limit is reached. It resets by itself, after hours or days."""
+
+    def __init__(self, message: str, resets_at: float = 0.0):
+        super().__init__(message)
+        self.resets_at = resets_at  # 0 when Claude Code did not say
+
+
 class NeedsPerson(RuntimeError):
     """Waiting will not help, for example when the sign-in has expired."""
 
@@ -28,6 +38,8 @@ class Answer:
     data: dict[str, Any] | None  # None when the session ended without a valid answer
     problem: str = ""
     cost_usd: float = 0.0
+    paid_credits: bool = False  # the plan ran out, and paid usage credits took over
+    plan_used: float | None = None  # share of the plan's limit used so far, from 0 to 1
 
 
 class Agent(Protocol):
@@ -46,7 +58,7 @@ class ClaudeCode:
         tools = WRITE if writable else READ_ONLY
         args = [
             "claude", "-p",
-            "--output-format", "json",
+            "--output-format", "stream-json", "--verbose",  # says how much of the plan is used
             "--json-schema", json.dumps(schema),
             "--model", role.model,
             "--max-turns", str(role.max_turns),
@@ -62,7 +74,29 @@ class ClaudeCode:
         if role.effort:
             args += ["--effort", role.effort]
         out = self.sandbox.agent(args, prompt, log, writable=writable, minutes=role.timeout_minutes)
-        return read_answer(out)
+        with log.open(encoding="utf-8", errors="replace") as lines:
+            usage = plan_usage(lines)
+        try:
+            answer = read_answer(out)
+        except UsageLimit as e:
+            raise UsageLimit(str(e), usage.get("resetsAt", 0.0)) from e
+        answer.paid_credits = usage.get("isUsingOverage") is True
+        answer.plan_used = usage.get("utilization")
+        return answer
+
+
+def plan_usage(lines: Iterable[str]) -> dict[str, Any]:
+    """The last thing Claude Code said about the plan's usage limit, if it said anything."""
+    usage: dict[str, Any] = {}
+    for line in lines:
+        if line.startswith("{") and '"rate_limit_event"' in line:
+            with contextlib.suppress(json.JSONDecodeError):
+                data = json.loads(line)
+                if data.get("type") == "rate_limit_event":
+                    usage = {**usage, **(data.get("rate_limit_info") or {})}
+    if (resets := usage.get("resetsAt") or 0) > 1e11:  # milliseconds in some versions
+        usage["resetsAt"] = resets / 1000
+    return usage
 
 
 def _result(text: str) -> dict[str, Any] | None:
@@ -93,6 +127,8 @@ def read_answer(out: Output) -> Answer:
     cost = float(result.get("total_cost_usd") or 0.0)
     subtype = str(result.get("subtype", ""))
     message = str(result.get("result") or "")[:600]
+    if result.get("is_error") and re.search(r"hit your .*limit|usage limit", message, re.I):
+        raise UsageLimit(message)
     if subtype.startswith("error"):  # ran out of turns or budget, or broke off
         return Answer(None, f"the session stopped early ({subtype})", cost)
     if result.get("is_error"):

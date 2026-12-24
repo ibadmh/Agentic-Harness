@@ -40,7 +40,7 @@ agentic-harness sign-in    # opens a link to sign in with a Claude plan
 agentic-harness doctor
 ```
 
-An API key works too: put `ANTHROPIC_API_KEY=...` in `~/.agentic-harness/credentials` and run `chmod 600` on it. A plan's token uses that plan's limits; a key is billed separately.
+An API key works too: put `ANTHROPIC_API_KEY=...` in `~/.agentic-harness/credentials` and run `chmod 600` on it. A plan's token uses that plan's limits; a key is billed separately. When a plan's limit is reached, the run waits and continues by itself after the reset. If it notices paid usage credits being used, it pauses, but the session that started using them has then already finished. To rule that out, turn usage credits off in your Claude settings.
 
 ## Use it
 

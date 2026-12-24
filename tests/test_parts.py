@@ -8,7 +8,7 @@ import time
 import pytest
 from conftest import CONFIG, task
 
-from agentic_harness.claude import NeedsPerson, Outage, read_answer
+from agentic_harness.claude import NeedsPerson, Outage, UsageLimit, plan_usage, read_answer
 from agentic_harness.config import ConfigError, parse
 from agentic_harness.context import FAILURE_CHARS, shorten_log
 from agentic_harness.gate import acceptance_commands
@@ -59,13 +59,20 @@ def test_answers_are_sorted_by_whose_fault_a_failure_is():
     ok = read_answer(result(structured_output={"summary": "s"}, total_cost_usd=0.5))
     assert ok.data == {"summary": "s"} and ok.cost_usd == 0.5
     assert read_answer(result(subtype="error_max_turns")).data is None
-    with pytest.raises(Outage):
+    with pytest.raises(UsageLimit):
         read_answer(result(is_error=True, result="You've hit your session limit"))
     with pytest.raises(NeedsPerson):
         read_answer(result(is_error=True, result="Invalid API key · Please run /login"))
     assert "memory" in read_answer(Output(137, "")).problem
     with pytest.raises(Outage):
         read_answer(Output(1, "connection reset"))
+
+
+def test_plan_usage_is_read_from_the_stream():
+    info = {"resetsAt": 1_700_000_000_000, "isUsingOverage": True, "utilization": 0.85}
+    event = json.dumps({"type": "rate_limit_event", "rate_limit_info": info})
+    usage = plan_usage(['{"type":"system"}\n', event + "\n", "not json\n"])
+    assert usage["resetsAt"] == 1_700_000_000 and usage["isUsingOverage"] is True
 
 
 def test_long_logs_keep_both_ends():
