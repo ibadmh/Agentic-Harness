@@ -213,6 +213,8 @@ def test_checks_that_failed_before_the_run_are_not_held_against_it(make, source)
 def test_planted_git_config_never_runs(make, tmp_path):
     engine, agent = make(task("a"))
     proof = tmp_path / "ran"
+    outside = tmp_path / "outside"
+    outside.mkdir()
 
     def plant(work):
         (work / "a.py").write_text(GOOD_A)
@@ -220,7 +222,7 @@ def test_planted_git_config_never_runs(make, tmp_path):
         nested.mkdir()
         git("init", "-q", cwd=nested)
         (nested / ".git" / "config").write_text(f"[core]\n\tfsmonitor = touch {proof}\n")
-        os.symlink("/etc", work / "link")
+        os.symlink(outside, work / "link")
 
     agent.then("tester", write(test_a=TEST_A)).then("builder", plant)
     agent.then("reviewer", lambda w: None)
