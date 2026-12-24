@@ -143,9 +143,9 @@ class Engine:
             self.run.state.spend_usd += answer.cost_usd
             self.run.save()
             self.paid_credits = answer.paid_credits
-            if answer.plan_used is not None:
-                self.run.event("plan_usage", used=f"{answer.plan_used:.0%}",
-                               spend=round(self.run.state.spend_usd, 2))  # fmt: skip
+            if answer.plan_used:  # such as five_hour=12%
+                shares = {name: f"{used:.0%}" for name, used in answer.plan_used.items()}
+                self.run.event("plan_usage", spend=round(self.run.state.spend_usd, 2), **shares)
             return answer
 
     def ask_scout[T](self, question: Callable[[], T], otherwise: T) -> T:

@@ -6,7 +6,7 @@ import contextlib
 import json
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -39,7 +39,7 @@ class Answer:
     problem: str = ""
     cost_usd: float = 0.0
     paid_credits: bool = False  # the plan ran out, and paid usage credits took over
-    plan_used: float | None = None  # share of the plan's limit used so far, from 0 to 1
+    plan_used: dict[str, float] = field(default_factory=dict)  # by window, from 0 to 1
 
 
 class Agent(Protocol):
@@ -84,7 +84,11 @@ class ClaudeCode:
         except UsageLimit as e:
             raise UsageLimit(str(e), usage.get("resetsAt", 0.0)) from e
         answer.paid_credits = usage.get("isUsingOverage") is True
-        answer.plan_used = usage.get("utilization")
+        answer.plan_used = {
+            name: window["utilization"]
+            for name, window in (usage.get("unifiedWindows") or {}).items()
+            if "utilization" in window
+        }
         return answer
 
 

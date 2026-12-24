@@ -77,18 +77,22 @@ def test_answers_are_sorted_by_whose_fault_a_failure_is():
 
 def test_an_answer_longer_than_the_end_of_the_log_is_read(tmp_path):
     """The first Axial plan was thrown away and made again, because its start was cut off."""
+    windows = {"five_hour": {"utilization": 0.12, "resetsAt": 1798157400}}
+    info = {"status": "allowed", "isUsingOverage": False, "unifiedWindows": windows}
+    event = json.dumps({"type": "rate_limit_event", "rate_limit_info": info})
     line = json.dumps(
         {"type": "result", "subtype": "success", "structured_output": {"summary": "x" * 300_000}}
     )
 
     class LongAnswer:
         def agent(self, args, prompt, log, **_):
-            log.write_text(line + "\n")
+            log.write_text(event + "\n" + line + "\n")
             return Output(0, tail(log))
 
     role = parse("").roles["planner"]
     answer = ClaudeCode(LongAnswer()).ask(role, "", {}, tmp_path / "log", writable=False)
     assert answer.data and len(answer.data["summary"]) == 300_000
+    assert answer.plan_used == {"five_hour": 0.12} and not answer.paid_credits
 
 
 def test_plan_usage_is_read_from_the_stream():
