@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import getpass
 import json
 import os
 import re
@@ -155,6 +156,24 @@ def cmd_build_image(args: argparse.Namespace) -> int:
     cfg = settings(Path(args.config) if args.config else None)
     text = resources.files(__package__).joinpath("docker/Dockerfile").read_text()
     return subprocess.run(["docker", "build", "-t", cfg.image, "-"], input=text.encode()).returncode
+
+
+def cmd_sign_in(args: argparse.Namespace) -> int:
+    """Get a token for a Claude plan and keep it where only this user can read it."""
+    image = settings(None).image
+    subprocess.run(["docker", "run", "--rm", "-it", image, "claude", "setup-token"], check=True)
+    token = "".join(getpass.getpass("Paste the token here (it stays hidden): ").split())
+    if not token.startswith("sk-ant-oat"):
+        print("That does not look like a token from this command. Nothing was saved.")
+        return 1
+    home().mkdir(parents=True, exist_ok=True)
+    path = home() / "credentials"
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(f"CLAUDE_CODE_OAUTH_TOKEN={token}\n")
+    print(f"Saved in {path}")
+    return 0
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -333,6 +352,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("build-image", help="build the sandbox image")
     p.add_argument("--config")
     p.set_defaults(func=cmd_build_image)
+    p = sub.add_parser("sign-in", help="sign in with a Claude plan")
+    p.set_defaults(func=cmd_sign_in)
     p = sub.add_parser("doctor", help="check that everything a run needs is there")
     p.add_argument("--config")
     p.set_defaults(func=cmd_doctor)

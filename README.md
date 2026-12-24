@@ -36,16 +36,11 @@ You need Linux or WSL2, Docker, [uv](https://docs.astral.sh/uv/) and a Claude si
 ```bash
 uv tool install git+https://github.com/ibadmh/Agentic-Harness
 agentic-harness build-image
-
-# Sign in with a Claude plan. Paste the token it prints into the file below.
-claude setup-token
-mkdir -p ~/.agentic-harness
-(umask 077 && nano ~/.agentic-harness/credentials)   # CLAUDE_CODE_OAUTH_TOKEN=...
-
+agentic-harness sign-in    # opens a link to sign in with a Claude plan
 agentic-harness doctor
 ```
 
-An API key works too: use `ANTHROPIC_API_KEY=...` in the same file. A plan's token uses that plan's limits; a key is billed separately.
+An API key works too: put `ANTHROPIC_API_KEY=...` in `~/.agentic-harness/credentials` and run `chmod 600` on it. A plan's token uses that plan's limits; a key is billed separately.
 
 ## Use it
 
