@@ -260,15 +260,36 @@ class Engine:
             failure, complaint = self.attempt(task, "builder", failure)
             if not failure:
                 return
-        if complaint:
-            # The builder says a test contradicts the task. The tester may correct it, once.
-            saved = self.repo.set_aside()
-            self.write_tests(task, f"The builder objects:\n{complaint}\n\n{failure}")
-            self.repo.bring_back(saved, keep=task.acceptance)
+            # One objection can be a misreading. After two, more tries would only cost money.
+            if complaint and task.attempts > 1 and not task.tests_corrected:
+                self.correct_tests(task, complaint, failure)
         failure, complaint = self.attempt(task, "escalation", failure)
         if failure:
             note = f"Test may be wrong: {complaint}\n" if complaint else ""
             self.give_up(task, note + failure)
+
+    def correct_tests(self, task: Task, complaint: str, failure: str) -> None:
+        """The builder says a test contradicts the task. The tester may correct it, once.
+
+        It can also be an older task's test, for example one that lists every field of an answer
+        that this task has to add a field to.
+        """
+        task.tests_corrected = True
+        older = {p for t in self.run.state.tasks for p in t.acceptance} - set(task.acceptance)
+        task.borrowed = sorted(p for p in older if PurePosixPath(p).name in complaint)
+        task.borrowed_from = self.repo.head()
+        self.run.save()
+        self.run.event("tests_disputed", id=task.id, older=",".join(task.borrowed) or "none")
+        objection = f"The builder objects:\n{complaint}\n\n{failure}"
+        if task.borrowed:
+            objection = (
+                f"These tests of finished tasks are in dispute: {', '.join(task.borrowed)}. You "
+                "may edit them too, but only where they forbid something this task asks for. Keep "
+                f"everything else they check.\n\n{objection}"
+            )
+        saved = self.repo.set_aside()
+        self.write_tests(task, objection)
+        self.repo.bring_back(saved, keep=task.acceptance + task.borrowed)
 
     def write_tests(self, task: Task, objection: str = "") -> str:
         """Have the tests written and commit them alone, before any code. Returns a problem."""
@@ -278,10 +299,12 @@ class Engine:
             name = f"{task.id}-tests-{'fix' if objection else n + 1}"
             answer = self.ask("tester", prompt, TESTS_SCHEMA, name)
             changed = self.repo.stage()
-            extra = [f for f in changed if f not in task.acceptance]
+            extra = [f for f in changed if f not in task.acceptance + task.borrowed]
             if extra:
                 self.repo.unstage(extra)
-            missing = [f for f in task.acceptance if not (self.repo.work / f).is_file()]
+            missing = [
+                f for f in task.acceptance + task.borrowed if not (self.repo.work / f).is_file()
+            ]
             if answer.data is not None and not missing:
                 self.repo.commit(f"{task.id}: acceptance tests\n\n{task.title}")
                 task.tests_ready = True
@@ -340,8 +363,11 @@ class Engine:
         if task.tests_ready:
             # Left in place, these failing tests would fail every task that comes after.
             self.repo.remove(task.acceptance)
+            if task.borrowed:
+                self.repo.put_back(task.borrowed, task.borrowed_from)
             self.repo.commit(f"{task.id}: set its tests aside, the task needs a person")
-            task.tests_ready = False
+            task.tests_ready = task.tests_corrected = False
+            task.borrowed = []
         task.status = NEEDS_HUMAN
         task.note = reason[:4000]
         self.run.save()

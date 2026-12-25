@@ -2,6 +2,11 @@
 
 Each release is a new version of the harness and adds one capability.
 
+## 0.2.0 (unreleased): fewer tokens
+
+- A disputed test is corrected after two failed tries instead of four.
+- The correction can include an older task's test that forbids what the new task has to add.
+
 ## 0.1.0 (2026-12-24)
 
 - Plan, test, build, check, commit and review, one task at a time.

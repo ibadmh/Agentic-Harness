@@ -99,6 +99,10 @@ class Repo:
             self._git("checkout", "--quiet", "HEAD", "--", *changed)
         return changed
 
+    def put_back(self, paths: list[str], commit: str) -> None:
+        """Stage these files as they were in an older commit."""
+        self._git("checkout", "--quiet", commit, "--", *paths)
+
     def unstage(self, paths: list[str]) -> None:
         """Drop changes to these paths, including files that are new."""
         self._git("reset", "--quiet", "HEAD", "--", *paths)

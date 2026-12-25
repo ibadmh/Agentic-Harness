@@ -80,7 +80,7 @@ def test_stuck_task_is_left_for_a_person_and_others_continue(make):
 def test_a_wrong_test_can_be_corrected_once(make):
     engine, agent = make(task("a"))
     agent.then("tester", write(test_a=TEST_A.replace("== 1", "== 9")))
-    for _ in range(4):
+    for _ in range(2):
         agent.then(
             "builder", lambda w: (write(a=GOOD_A)(w), {"test_problem": "9 contradicts the task"})[1]
         )
@@ -89,9 +89,48 @@ def test_a_wrong_test_can_be_corrected_once(make):
     def last(work):  # the builder's work is still there, next to the corrected test
         assert (work / "a.py").read_text() == GOOD_A
 
-    agent.then("escalation", last).then("reviewer", lambda w: None)
+    agent.then("builder", last).then("reviewer", lambda w: None)
     engine.execute()
     assert engine.run.state.tasks[0].status == DONE
+
+
+FIELDS_1 = "from a import F\n\n\ndef test_fields():\n    assert F == {1}\n"
+FIELDS_2 = FIELDS_1.replace("{1}", "{1, 2}")
+TEST_2 = "from a import F\n\n\ndef test_two():\n    assert 2 in F\n"
+
+
+def start_dispute(make):
+    """Task b has to add to something that a finished task's test lists in full."""
+    engine, agent = make(task("a"), task("b", "a"))
+    agent.then("tester", write(test_a=FIELDS_1)).then("builder", write(a="F = {1}\n"))
+    agent.then("tester", write(test_b=TEST_2))
+    for _ in range(2):
+        agent.then(
+            "builder",
+            lambda w: (write(a="F = {1, 2}\n")(w), {"test_problem": "test_a.py forbids 2"})[1],
+        )
+    return engine, agent
+
+
+def test_an_older_test_that_forbids_the_task_can_be_corrected(make):
+    engine, agent = start_dispute(make)
+    agent.then("tester", write(test_a=FIELDS_2, test_base="def test_base(): pass"))
+    agent.then("builder", lambda w: None).then("reviewer", lambda w: None)
+    engine.execute()
+    assert [t.status for t in engine.run.state.tasks] == [DONE, DONE]
+    assert (engine.repo.work / "test_a.py").read_text() == FIELDS_2
+    assert "assert True" in (engine.repo.work / "test_base.py").read_text()
+
+
+def test_a_corrected_older_test_is_put_back_when_the_task_fails(make):
+    engine, agent = start_dispute(make)
+    agent.then("tester", write(test_a=FIELDS_2))
+    for role in ("builder", "builder", "escalation"):
+        agent.then(role, write(a="F = {1, 3}\n"))
+    agent.then("reviewer", lambda w: None)
+    engine.execute()
+    assert [t.status for t in engine.run.state.tasks] == [DONE, NEEDS_HUMAN]
+    assert (engine.repo.work / "test_a.py").read_text() == FIELDS_1
 
 
 def test_tester_cannot_slip_in_other_files(make):

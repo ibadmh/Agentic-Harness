@@ -47,13 +47,17 @@ class Task:
     status: str = QUEUED
     attempts: int = 0
     tests_ready: bool = False
+    tests_corrected: bool = False
+    borrowed: list[str] = field(default_factory=list)  # older tests changed for this task
+    borrowed_from: str = ""  # the commit that still has them unchanged
     commit: str = ""
     note: str = ""
 
     def contract(self) -> dict[str, Any]:
         """The part a model needs to see."""
-        hidden = {"status", "attempts", "tests_ready", "commit", "note"}
-        return {k: v for k, v in asdict(self).items() if k not in hidden}
+        names = ("id", "title", "description", "depends_on", "files", "interface", "acceptance",
+                 "criteria", "must_not")  # fmt: skip
+        return {k: v for k, v in asdict(self).items() if k in names}
 
 
 @dataclass
