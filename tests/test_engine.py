@@ -122,6 +122,31 @@ def test_an_older_test_that_forbids_the_task_can_be_corrected(make):
     assert "assert True" in (engine.repo.work / "test_base.py").read_text()
 
 
+def test_a_silent_edit_to_an_older_test_counts_as_a_dispute(make):
+    engine, agent = make(task("a"), task("b", "a"))
+    agent.then("tester", write(test_a=FIELDS_1)).then("builder", write(a="F = {1}\n"))
+    agent.then("tester", write(test_b=TEST_2))
+    for _ in range(2):
+        agent.then("builder", write(a="F = {1, 2}\n", test_a=FIELDS_2))
+    agent.then("tester", write(test_a=FIELDS_2))
+    agent.then("builder", lambda w: None).then("reviewer", lambda w: None)
+    engine.execute()
+    assert [t.status for t in engine.run.state.tasks] == [DONE, DONE]
+
+
+def test_a_task_that_names_an_older_test_may_change_it(make):
+    """Two review fixes were for mistakes in tests, and every edit to those was undone."""
+    engine, agent = make(task("a"), task("b", "a"))
+    engine.run.state.tasks[1].files.append("test_a.py")
+    agent.then("tester", write(test_a=FIELDS_1)).then("builder", write(a="F = {1}\n"))
+    agent.then("tester", write(test_b=TEST_2))
+    agent.then("builder", write(a="F = {1, 2}\n", test_a=FIELDS_2))
+    agent.then("reviewer", lambda w: None)
+    engine.execute()
+    assert [t.attempts for t in engine.run.state.tasks] == [1, 1]
+    assert (engine.repo.work / "test_a.py").read_text() == FIELDS_2
+
+
 def test_a_corrected_older_test_is_put_back_when_the_task_fails(make):
     engine, agent = start_dispute(make)
     agent.then("tester", write(test_a=FIELDS_2))

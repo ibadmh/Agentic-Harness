@@ -97,6 +97,7 @@ class Engine:
         self.agent, self.scout, self.standby, self.sleep = agent, scout, standby, sleep
         self.gate = Gate(cfg, run, repo, sandbox)
         self.paid_credits = False
+        self.undone: set[str] = set()  # older tests the current task's builder tried to change
 
     # -- talking to models -------------------------------------------------------------------
 
@@ -255,13 +256,15 @@ class Engine:
                 return self.give_up(task, f"no usable acceptance tests: {problem}")
 
         failure, complaint = "", ""
+        self.undone = set()
         # `attempts` is saved, so a restart does not hand out a fresh set of retries.
         while task.attempts <= self.cfg.retries:
             failure, complaint = self.attempt(task, "builder", failure)
             if not failure:
                 return
             # One objection can be a misreading. After two, more tries would only cost money.
-            if complaint and task.attempts > 1 and not task.tests_corrected:
+            disputed = complaint or self.undone
+            if disputed and task.attempts > 1 and not task.tests_corrected:
                 self.correct_tests(task, complaint, failure)
         failure, complaint = self.attempt(task, "escalation", failure)
         if failure:
@@ -276,11 +279,14 @@ class Engine:
         """
         task.tests_corrected = True
         older = {p for t in self.run.state.tasks for p in t.acceptance} - set(task.acceptance)
-        task.borrowed = sorted(p for p in older if PurePosixPath(p).name in complaint)
+        task.borrowed = sorted(
+            p for p in older if p in self.undone or PurePosixPath(p).name in complaint
+        )
         task.borrowed_from = self.repo.head()
         self.run.save()
         self.run.event("tests_disputed", id=task.id, older=",".join(task.borrowed) or "none")
-        objection = f"The builder objects:\n{complaint}\n\n{failure}"
+        why = complaint or "It changed older tests without saying why. The edits were undone."
+        objection = f"The builder objects:\n{why}\n\n{failure}"
         if task.borrowed:
             objection = (
                 f"These tests of finished tasks are in dispute: {', '.join(task.borrowed)}. You "
@@ -330,8 +336,11 @@ class Engine:
         if complaint.lower().rstrip(".") in {"none", "n/a", "no"}:
             complaint = ""
 
-        protected = [p for t in self.run.state.tasks for p in t.acceptance]
-        restored = self.repo.restore(protected)
+        # A task may change an older test only when its approved `files` name that test, for
+        # example because the review found the mistake in the test itself.
+        older = {p for t in self.run.state.tasks for p in t.acceptance} - set(task.acceptance)
+        restored = self.repo.restore([*task.acceptance, *sorted(older - set(task.files))])
+        self.undone |= set(restored) & older
         problem = self.gate.install()
         if problem:
             return self.failed(task, problem, restored), complaint
