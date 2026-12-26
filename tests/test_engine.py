@@ -167,6 +167,12 @@ def test_restart_resumes_from_the_last_commit(make):
     assert run.state.tasks[0].status == DONE
 
 
+def test_status_shows_the_task_in_progress(make):
+    engine, _ = make(task("a"), task("b"))
+    engine.run.state.tasks[0].status = RUNNING
+    assert "## Working on\n\n- a:" in report_text(engine.run)
+
+
 def test_outage_is_waited_out_and_costs_no_attempt(make):
     engine, agent = make(task("a"))
     agent.then("tester", raises(Outage("usage limit"))).then("tester", write(test_a=TEST_A))

@@ -27,7 +27,7 @@ from .repo import GitError, Repo, git
 from .sandbox import SECRETS, DockerSandbox, SandboxError
 from .scout import make_scout
 from .standby import Standby
-from .state import DONE, NEEDS_HUMAN, QUEUED, Run, RunState
+from .state import DONE, NEEDS_HUMAN, QUEUED, RUNNING, Run, RunState
 
 STARTER = """\
 # agentic-harness settings for this project. See default.toml in the harness for every option.
@@ -340,6 +340,8 @@ def report_text(run: Run) -> str:
     if stuck := [t for t in s.tasks if t.status == NEEDS_HUMAN]:
         lines += ["## Needs you", ""]
         lines += [f"### {t.id}: {t.title}\n\n```\n{t.note}\n```\n" for t in stuck]
+    if now := [t for t in s.tasks if t.status == RUNNING]:
+        lines += ["## Working on", ""] + [f"- {t.id}: {t.title}" for t in now] + [""]
     if waiting := [t for t in s.tasks if t.status == QUEUED]:
         lines += ["## Not started", ""] + [f"- {t.id}: {t.title}" for t in waiting] + [""]
     if done:
