@@ -5,8 +5,8 @@ from __future__ import annotations
 import contextlib
 import json
 import re
-from collections.abc import Iterable
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -15,6 +15,26 @@ from .sandbox import Output, Sandbox
 
 READ_ONLY = "Read,Grep,Glob"
 WRITE = "Read,Grep,Glob,Edit,Write,Bash"
+WEB = ",WebSearch,WebFetch"
+WEB_ROLES = {"planner", "tester", "builder", "escalation"}
+
+# Dollars per million tokens: input, cache read, output. The first name found in the model's id
+# counts. From https://platform.claude.com/docs/en/about-claude/pricing on 2026-12-27.
+PRICES = (
+    ("fable-5-2", 8.0, 0.2, 40.0),
+    ("fable-5-1", 10.0, 0.25, 50.0),
+    ("opus-5-6", 4.0, 0.2, 20.0),
+    ("opus-5-5", 4.0, 0.2, 20.0),
+    ("opus", 5.0, 0.5, 25.0),
+    ("sonnet-5-6", 2.0, 0.1, 10.0),
+    ("sonnet-5-5", 2.0, 0.1, 10.0),
+    ("sonnet-5", 2.0, 0.2, 10.0),
+    ("sonnet", 3.0, 0.3, 15.0),
+    ("haiku-5", 0.1, 0.01, 0.5),  # five times as much for a prompt over 100,000 tokens
+    ("haiku", 1.0, 0.1, 5.0),
+    ("", 10.0, 1.0, 50.0),  # unknown: the dearest, so that a limit is met early and not late
+)
+WRITE_5M, WRITE_1H = 1.25, 2.0  # writing to the cache, as a multiple of the input price
 
 
 class Outage(RuntimeError):
@@ -40,6 +60,17 @@ class Answer:
     cost_usd: float = 0.0
     paid_credits: bool = False  # the plan ran out, and paid usage credits took over
     plan_used: dict[str, float] = field(default_factory=dict)  # by window, from 0 to 1
+    resets_at: float = 0.0  # when the 5-hour window starts again; 0 when not known
+    estimated: bool = False  # the cost was worked out from the stream, and is on the low side
+    outcome: str = ""  # ok, no_answer, timed_out, out_of_memory, stopped_early, outage, usage_limit
+    input_tokens: int = 0
+    cache_tokens: int = 0  # written and read
+    output_tokens: int = 0
+    turns: int = 0
+    context_tokens: int = 0  # how full the main session's context was at its last message
+    context_window: int = 0  # 0 when Claude Code did not say
+    label: str = ""  # the name of its packet and log; `sessions.ask` fills this and `seconds`
+    seconds: float = 0.0
 
 
 class Agent(Protocol):
@@ -49,13 +80,19 @@ class Agent(Protocol):
 
 
 class ClaudeCode:
-    def __init__(self, sandbox: Sandbox):
+    def __init__(self, sandbox: Sandbox, *, internet: bool = False, plan: bool = True):
         self.sandbox = sandbox
+        self.internet = internet  # the sandbox lets sessions reach any public site
+        self.plan = plan  # signed in with a plan, which has usage windows; an API key has none
 
     def ask(
         self, role: Role, prompt: str, schema: dict[str, Any], log: Path, *, writable: bool
     ) -> Answer:
         tools = WRITE if writable else READ_ONLY
+        if role.name == "reviewer":
+            tools += ",Bash"  # to run tests; its folders are mounted read-only
+        if self.internet and role.name in WEB_ROLES:
+            tools += WEB
         args = [
             "claude", "-p",
             "--output-format", "stream-json", "--verbose",  # says how much of the plan is used
@@ -75,43 +112,156 @@ class ClaudeCode:
             args += ["--effort", role.effort]
         out = self.sandbox.agent(args, prompt, log, writable=writable, minutes=role.timeout_minutes)
         # Read the log itself: `out.text` is only its end, and a plan can be longer than that.
-        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
-        usage = plan_usage(lines)
+        lines = read_lines(log)
         if last := next((x for x in reversed(lines) if _result(x)), ""):
             out.text = last
         try:
             answer = read_answer(out)
         except UsageLimit as e:
-            raise UsageLimit(str(e), usage.get("resetsAt", 0.0)) from e
-        answer.paid_credits = usage.get("isUsingOverage") is True
-        answer.plan_used = {
-            name: window["utilization"]
-            for name, window in (usage.get("unifiedWindows") or {}).items()
-            if "utilization" in window
-        }
-        return answer
+            raise UsageLimit(str(e), _number(plan_usage(lines).get("resetsAt"))) from e
+        return replace(
+            measure(lines), data=answer.data, problem=answer.problem, outcome=answer.outcome
+        )
+
+
+def read_lines(log: Path) -> list[str]:
+    """Only real line ends count: an answer may hold others, such as U+2028, inside a string."""
+    return log.read_text(encoding="utf-8", errors="replace").split("\n")
+
+
+def _number(value: Any) -> float:
+    """A positive number, or 0. The stream comes out of a container, so it can hold anything."""
+    return float(value) if isinstance(value, int | float) and 0 < value < 1e15 else 0.0
+
+
+def _table(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _events(lines: Iterable[str], kinds: tuple[str, ...]) -> Iterator[dict[str, Any]]:
+    for line in lines:
+        if line.startswith("{") and any(f'"{kind}"' in line for kind in kinds):
+            with contextlib.suppress(ValueError, RecursionError):  # such as a line cut by a kill
+                data = json.loads(line)
+                if data.get("type") in kinds:
+                    yield data
 
 
 def plan_usage(lines: Iterable[str]) -> dict[str, Any]:
     """The last thing Claude Code said about the plan's usage limit, if it said anything."""
     usage: dict[str, Any] = {}
-    for line in lines:
-        if line.startswith("{") and '"rate_limit_event"' in line:
-            with contextlib.suppress(json.JSONDecodeError):
-                data = json.loads(line)
-                if data.get("type") == "rate_limit_event":
-                    usage = {**usage, **(data.get("rate_limit_info") or {})}
-    if (resets := usage.get("resetsAt") or 0) > 1e11:  # milliseconds in some versions
-        usage["resetsAt"] = resets / 1000
+    for data in _events(lines, ("rate_limit_event",)):
+        usage = {**usage, **_table(data.get("rate_limit_info"))}
+    if "resetsAt" in usage:
+        usage["resetsAt"] = _seconds(usage["resetsAt"])
     return usage
 
 
+def _seconds(moment: Any) -> float:
+    at = _number(moment)
+    return at / 1000 if at > 1e11 else at  # milliseconds in some versions
+
+
+def price(model: str, usage: dict[str, Any]) -> float:
+    """What one message cost, in dollars."""
+    name, fresh, read, output = next(row for row in PRICES if row[0] in model)
+    new, written, cached = _prompt(usage)
+    short = min(_number(_table(usage.get("cache_creation")).get("ephemeral_5m_input_tokens")),
+                written)  # fmt: skip
+    dollars = (
+        (new + short * WRITE_5M + (written - short) * WRITE_1H) * fresh
+        + cached * read
+        + _number(usage.get("output_tokens")) * output
+    ) / 1e6
+    return dollars * 5 if name == "haiku-5" and new + written + cached > 100_000 else dollars
+
+
+def _prompt(usage: dict[str, Any]) -> tuple[float, float, float]:
+    """Tokens sent with one message: new, written to the cache, and read from it."""
+    return (
+        _number(usage.get("input_tokens")),
+        _number(usage.get("cache_creation_input_tokens")),
+        _number(usage.get("cache_read_input_tokens")),
+    )
+
+
+def measure(lines: list[str]) -> Answer:
+    """What a session used, from its stream, so that a killed one is counted as well.
+
+    A `result` line has the exact cost so far. Messages after the last one are estimated from
+    their tokens, once per message id, because parallel tool calls repeat it. That estimate is
+    low: `output_tokens` is often only a placeholder there, and the message being written when
+    the session ended is missing, as are the calls that Claude Code's own web search makes.
+    On 197 real sessions it came to two thirds of the true cost.
+    """
+    total = Answer(None, estimated=True)
+    counted: set[str] = set()
+    fresh: dict[str, tuple[str, bool, dict[str, Any]]] = {}  # messages since the last result
+    model = ""
+
+    def add_tokens() -> None:
+        for _, _, usage in fresh.values():
+            new, written, cached = _prompt(usage)
+            total.input_tokens += int(new)
+            total.cache_tokens += int(written + cached)
+            total.output_tokens += int(_number(usage.get("output_tokens")))
+
+    for data in _events(lines, ("assistant", "result")):
+        if data["type"] == "assistant":
+            message = _table(data.get("message"))
+            ident, usage = str(message.get("id")), _table(message.get("usage"))
+            if ident in counted:
+                continue
+            main = not data.get("parent_tool_use_id")
+            fresh[ident] = (str(message.get("model")), main, usage)
+            if main and (context := int(sum(_prompt(usage)))):
+                total.context_tokens, model = context, fresh[ident][0]
+            continue
+        if data.get("total_cost_usd") is None:
+            continue
+        # Cost and `modelUsage` cover the whole session, `num_turns` only the part since the last
+        # result: a background command that ends can wake the session for another round.
+        total.cost_usd, total.estimated = _number(data.get("total_cost_usd")), False
+        total.turns += int(_number(data.get("num_turns")))
+        if models := {k: _table(v) for k, v in _table(data.get("modelUsage")).items()}:
+            used = list(models.values())
+            total.input_tokens = int(sum(_number(u.get("inputTokens")) for u in used))
+            total.output_tokens = int(sum(_number(u.get("outputTokens")) for u in used))
+            total.cache_tokens = int(
+                sum(_number(u.get("cacheCreationInputTokens")) for u in used)
+                + sum(_number(u.get("cacheReadInputTokens")) for u in used)
+            )
+        else:
+            add_tokens()
+        for name, used_by in models.items():
+            if model in (name, used_by.get("canonicalModel")):
+                total.context_window = int(_number(used_by.get("contextWindow")))
+        counted |= fresh.keys()
+        fresh.clear()
+
+    add_tokens()
+    total.cost_usd += sum(price(name, usage) for name, _, usage in fresh.values())
+    total.turns += sum(main for _, main, _ in fresh.values())
+    total.estimated = total.estimated or bool(fresh)
+
+    plan = plan_usage(lines)
+    windows = {k: _table(v) for k, v in _table(plan.get("unifiedWindows")).items()}
+    total.plan_used = {
+        k: _number(w["utilization"]) for k, w in windows.items() if "utilization" in w
+    }
+    total.resets_at = _seconds(windows.get("five_hour", {}).get("resetsAt"))
+    if not total.resets_at and plan.get("rateLimitType") == "five_hour":
+        total.resets_at = _number(plan.get("resetsAt"))
+    total.paid_credits = plan.get("isUsingOverage") is True
+    return total
+
+
 def _result(text: str) -> dict[str, Any] | None:
-    for line in reversed(text.splitlines()):
+    for line in reversed(text.split("\n")):
         if line.startswith("{"):
             try:
                 data = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(data, dict) and data.get("type") == "result":
                 return data
@@ -121,12 +271,13 @@ def _result(text: str) -> dict[str, Any] | None:
 def read_answer(out: Output) -> Answer:
     """Sort what came back into an answer, a failed attempt, an outage or a job for a person."""
     if out.timed_out:
-        return Answer(None, "the session ran out of time")
+        return Answer(None, "the session ran out of time", outcome="timed_out")
     result = _result(out.text)
     if result is None:
         detail = out.text.strip()[-600:]
         if out.code == 137:  # waiting would not give the container more memory
-            return Answer(None, "the session was killed, most likely for using too much memory")
+            problem = "the session was killed, most likely for using too much memory"
+            return Answer(None, problem, outcome="out_of_memory")
         if re.search(r"unknown option|invalid.*(model|schema|api key)|/login|not logged in",
                      detail, re.I):  # fmt: skip
             raise NeedsPerson(f"Claude Code could not start: {detail}")
@@ -137,7 +288,8 @@ def read_answer(out: Output) -> Answer:
     if result.get("is_error") and re.search(r"hit your .*limit|usage limit", message, re.I):
         raise UsageLimit(message)
     if subtype.startswith("error"):  # ran out of turns or budget, or broke off
-        return Answer(None, f"the session stopped early ({subtype})", cost)
+        problem = f"the session stopped early ({subtype})"
+        return Answer(None, problem, cost, outcome="stopped_early")
     if result.get("is_error"):
         if re.search(r"log ?in|authenticat|api key|credit balance|oauth|not.*access", message,
                      re.I):  # fmt: skip
@@ -145,5 +297,5 @@ def read_answer(out: Output) -> Answer:
         raise Outage(message or "Claude reported an error")
     data = result.get("structured_output")
     if not isinstance(data, dict):
-        return Answer(None, f"no structured answer: {message}", cost)
-    return Answer(data, "", cost)
+        return Answer(None, f"no structured answer: {message}", cost, outcome="no_answer")
+    return Answer(data, "", cost, outcome="ok")
