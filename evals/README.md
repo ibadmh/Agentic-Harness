@@ -52,7 +52,7 @@ python evals/run.py score ~/try/notes --name notes --way "claude by hand" --run 
 - **Plan and tests.** The harness plans, writes tests first, checks each task and reviews the result with separate sessions. The single session does all of that itself, or does not. This is what is being compared.
 - **Models.** The harness uses a strong model to plan and review and a cheaper one to build. The single session uses the strong one for everything.
 - **0.1 is not quite as released.** It runs in the image of 0.2, so that every way has the same packages and browser. It has no test case check and reads the table as plain text, and it does not start the app for browser tests: `tests/with_app.sh` does that for all three.
-- **Network.** All use the default settings of their version, so later changes to what 0.2 may reach also count as a difference.
+- **Network.** Sessions of 0.2 and the single session may open any public site and search the web. 0.1 reaches only Claude and the package registries, as it was released. The final checks have no network in any of them.
 - **The local model** answers search questions for both harness versions when Ollama runs, and never for the single session.
 - **Interruptions.** After a network failure the harness repeats one task. The single session starts again on top of the files it had.
 - **Hand-holding.** Nobody answers questions, and plans are approved unread.
