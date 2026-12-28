@@ -1,16 +1,20 @@
 """The parts of 0.2 working together, with scripted models."""
 
 import json
+import os
 import socket
+import subprocess
 import sys
 
+import fake_run
 import pytest
 from conftest import CONFIG, task, write
+from test_children import THREE
 
 from agentic_harness.app import PNG
 from agentic_harness.config import ConfigError, parse
 from agentic_harness.report import report_text
-from agentic_harness.state import DONE, NEEDS_HUMAN, Case
+from agentic_harness.state import DONE, NEEDS_HUMAN, Case, Run
 
 GOOD_A = "def f():\n    return 1\n"
 TEST_A = "from a import f\n\n\ndef test_f():\n    assert f() == 1\n"
@@ -59,6 +63,28 @@ def test_reviews_run_as_the_work_goes_and_see_only_what_is_new(make):
     assert not agent.script
     events = [json.loads(x) for x in (engine.run.dir / "events.jsonl").read_text().splitlines()]
     assert [e["milestone"] for e in events if e["event"] == "reviewed"] == [True, False]
+
+
+def test_three_workers_build_review_and_finish_a_whole_run(make, tmp_path):
+    """Real child processes and real merges, with a review between them and one at the end."""
+    config = THREE.replace("workers = 3", "workers = 3\nreview_every = 2")
+    config += '\n[sandbox]\nmemory = "1m"\n'
+    engine, _ = make(task("a"), task("b"), task("c", "a", "b"), config=config)
+    engine.run.state.status = "approved"
+    engine.run.save()
+    lab = tmp_path / "lab"
+    lab.mkdir()
+    env = {**os.environ, "LAB": str(lab), "AGENTIC_HARNESS_HOME": str(tmp_path / "home")}
+    command = [sys.executable, fake_run.__file__, "parent", str(engine.run.dir)]
+    p = subprocess.run(command, env=env, capture_output=True, text=True, timeout=90)
+    assert p.returncode == 0, p.stdout + p.stderr
+    state = Run.load(engine.run.dir).state
+    assert state.status == "finished" and [t.status for t in state.tasks] == [DONE] * 3
+    assert state.reviewed and state.spend_usd == 8
+    sessions = (lab / "sessions.log").read_text().splitlines()
+    assert [s.split()[1] for s in sessions[4:]] == ["reviewer", "tester", "builder", "reviewer"]
+    progress = (engine.run.dir / "progress.md").read_text()
+    assert [progress.count(f"{x} Add {x}: built") for x in "abc"] == [1, 1, 1]
 
 
 def test_files_that_git_ignores_are_reported(make):

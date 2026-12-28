@@ -16,6 +16,7 @@ from agentic_harness.children import Children, run_all, scout_lock, started
 from agentic_harness.claude import NeedsPerson
 from agentic_harness.config import parse
 from agentic_harness.engine import Engine
+from agentic_harness.merge import merge
 from agentic_harness.repo import Repo, git
 from agentic_harness.schedule import megabytes, pick
 from agentic_harness.scout import NoScout
@@ -152,7 +153,6 @@ def lab(monkeypatch):
     monkeypatch.setattr(children, "spawn", found.spawn)
     monkeypatch.setattr(children, "POLL_SECONDS", 0)
     monkeypatch.setattr(children, "free_memory_mb", lambda: PLENTY)
-    monkeypatch.setattr(Repo, "for_child", staticmethod(fake_run.for_child))
     return found
 
 
@@ -164,7 +164,7 @@ def test_children_build_side_by_side_and_dependents_get_their_work(make, lab):
     engine, _ = make(task("a"), task("b"), task("c", "a", "b"), config=THREE)
     engine.run.state.goal = "a goal"
     seen = []
-    run_all(engine, fake_run.merge, lambda e: seen.append(e.repo.head()))
+    run_all(engine, merge, lambda e: seen.append(e.repo.head()))
     assert frozenset("ab") in lab.together
     assert {t.status for t in by_id(engine).values()} == {DONE}
     assert {"a.py", "b.py", "c.py", "test_c.py"} <= set(engine.repo.files())
@@ -188,12 +188,12 @@ def test_one_child_pauses_while_the_others_finish(make, lab):
     lab.acts["a"] = [*usual("a")[:1], ("builder", stop)]
     lab.looks = {"b": 5, "c": 9}
     with pytest.raises(Paused, match="a: sign in again"):
-        run_all(engine, fake_run.merge)
+        run_all(engine, merge)
     assert [t.status for t in by_id(engine).values()] == [QUEUED, DONE, DONE, QUEUED]
     assert lab.starts == ["a", "b", "c"]
     # After the owner has seen to it, the child goes on where it was: the tests are there.
     lab.acts["a"] = usual("a")[1:]
-    run_all(engine, fake_run.merge)
+    run_all(engine, merge)
     assert {t.status for t in by_id(engine).values()} == {DONE}
     assert engine.run.state.spend_usd == 8
 
@@ -201,13 +201,13 @@ def test_one_child_pauses_while_the_others_finish(make, lab):
 def test_a_crashed_child_is_started_again_twice_at_most(make, lab):
     engine, _ = make(task("a"), config=THREE)
     lab.crash["a"] = 2
-    run_all(engine, fake_run.merge)
+    run_all(engine, merge)
     assert by_id(engine)["a"].status == DONE and lab.starts == ["a"] * 3
 
     engine.run.state.tasks.append(task("b"))
     lab.crash["b"] = 3
     with pytest.raises(Paused, match=r"(?s)b: .*stopped 3 times.*exit code 1.*Traceback: boom"):
-        run_all(engine, fake_run.merge)
+        run_all(engine, merge)
 
 
 def test_overlapping_tasks_never_run_together_and_solo_runs_alone(make, lab):
@@ -215,7 +215,7 @@ def test_overlapping_tasks_never_run_together_and_solo_runs_alone(make, lab):
     b.files.append("a.py")
     d.solo = True
     engine, _ = make(task("a"), b, task("c"), d, task("e"), config=THREE)
-    run_all(engine, fake_run.merge)
+    run_all(engine, merge)
     assert {t.status for t in by_id(engine).values()} == {DONE}
     assert not any({"a", "b"} <= group for group in lab.together)
     assert all(group == {"d"} for group in lab.together if "d" in group)
@@ -224,12 +224,12 @@ def test_overlapping_tasks_never_run_together_and_solo_runs_alone(make, lab):
 def test_failed_merge_goes_back_once_then_alone_then_to_a_person(make, lab):
     engine, _ = make(task("a"), task("b", "a"), task("c"), config=THREE)
 
-    def merge(e, t, folder):
+    def merging(e, t, folder):
         if t.id == "a":
             return children.Merged(False, problem=f"conflict number {t.merge_tries + 1}")
-        return fake_run.merge(e, t, folder)
+        return merge(e, t, folder)
 
-    run_all(engine, merge)
+    run_all(engine, merging)
     a, b, c = by_id(engine).values()
     assert [a.status, b.status, c.status] == [NEEDS_HUMAN, QUEUED, DONE]
     assert "conflict number 3" in a.note and a.solo
@@ -254,14 +254,14 @@ def test_a_real_conflict_is_repaired_on_the_latest_code(make, lab):
     lab.looks["b"] = 4  # b started before a was merged, and is done after it
     merges = []
 
-    def merge(e, t, folder):
-        result = fake_run.merge(e, t, folder)
+    def merging(e, t, folder):
+        result = merge(e, t, folder)
         merges.append((t.id, result.ok))
         if t.id == "b":
             lab.acts.pop("b", None)  # the second time it leaves the other file alone
         return result
 
-    run_all(engine, merge)
+    run_all(engine, merging)
     assert merges == [("a", True), ("b", False), ("b", True)] and lab.starts == ["a", "b", "b"]
     assert by_id(engine)["b"].status == DONE and by_id(engine)["b"].merge_tries == 1
     assert (engine.repo.work / "shared.py").read_text() == "A = 1\n"
@@ -272,7 +272,7 @@ def test_a_task_the_child_gives_up_is_left_for_a_person(make, lab):
     engine, _ = make(task("a"), config=THREE)
     bad = [("builder", write(a="def f():\n    return 0\n"))] * 4
     lab.acts["a"] = [usual("a")[0], *bad, ("escalation", write(a="def f():\n    return 0\n"))]
-    run_all(engine, fake_run.merge)
+    run_all(engine, merge)
     a = by_id(engine)["a"]
     assert a.status == NEEDS_HUMAN and a.attempts == 5 and "assert f() == 1" in a.note
     assert not (engine.repo.work / "a.py").exists()
@@ -280,7 +280,7 @@ def test_a_task_the_child_gives_up_is_left_for_a_person(make, lab):
     a = engine.run.state.tasks[0]
     a.status, a.attempts, a.note = QUEUED, 0, ""
     del lab.acts["a"]
-    run_all(engine, fake_run.merge)
+    run_all(engine, merge)
     assert by_id(engine)["a"].status == DONE
     assert engine.run.state.spend_usd == 8
 
@@ -298,7 +298,7 @@ def test_children_share_the_budget_and_get_more_while_there_is_some(make, lab):
         return real(folder)
 
     children.spawn = spawn
-    run_all(engine, fake_run.merge)
+    run_all(engine, merge)
     assert dict(reversed(shares)) == pytest.approx({"a": 3, "b": 3, "c": 3, "d": shares[-1][1]})
     assert shares[-1][1] <= 9 - 2
     assert engine.run.state.spend_usd == 8
@@ -317,11 +317,11 @@ def test_the_last_of_the_budget(make, lab):
     work = lab.work
     lab.work = lambda folder: (lab.acts.update({folder.name: rest(folder.name)}), work(folder))[1]
     with pytest.raises(Paused, match=r"estimated spend reached \$5$"):
-        run_all(engine, fake_run.merge)
+        run_all(engine, merge)
     assert 5 <= engine.run.state.spend_usd <= 5 + 3
     assert not Children(engine).left() > 0
     engine.run.state.budget_usd = 20.0  # approve --budget
-    run_all(engine, fake_run.merge)
+    run_all(engine, merge)
     assert {t.status for t in by_id(engine).values()} == {DONE}
     assert engine.run.state.spend_usd == 8  # no session was held twice
 
@@ -367,12 +367,12 @@ def test_standby_starts_nothing_new_while_children_run(make, lab, tmp_path):
     engine, _ = make(*[task(x) for x in "abcd"], config=THREE, standby=Standby(flag, sleep))
     lab.looks = {"b": 50, "c": 50}
 
-    def merge(e, t, folder):
+    def merging(e, t, folder):
         if t.id == "a":
             flag.touch()
-        return fake_run.merge(e, t, folder)
+        return merge(e, t, folder)
 
-    run_all(engine, merge)
+    run_all(engine, merging)
     assert waits == [["a", "b", "c"]] and lab.starts[-1] == "d"
 
 
@@ -416,7 +416,7 @@ def test_recover_reports_finished_children_and_goes_on_with_the_others(make, lab
     again.stop()
     lab.starts.clear()
     lab.looks.clear()
-    run_all(engine, fake_run.merge)
+    run_all(engine, merge)
     assert lab.starts == ["b", "c"]
     assert {t.status for t in by_id(engine).values()} == {DONE}
     assert engine.run.state.spend_usd == 6
@@ -434,7 +434,7 @@ def test_an_alert_that_a_crash_cut_off_is_sent_after_all(make, lab, monkeypatch)
         raise OSError("Discord is down")
 
     monkeypatch.setattr(children.alerts, "stuck", stuck)
-    run_all(engine, fake_run.merge)
+    run_all(engine, merge)
     assert told == ["a"] and by_id(engine)["c"].status == DONE
 
 
@@ -529,8 +529,11 @@ def test_parent_killed_with_three_children_and_started_again(make, tmp_path):
     state = json.loads((engine.run.dir / "run.json").read_text())
     assert [t["status"] for t in state["tasks"]] == [DONE] * 3
     # Only the sessions that were cut off were held again.
-    sessions = sorted(log.read_text().split("\n")[:-1])
-    assert sessions == sorted(f"{x} {r}" for x in "abc" for r in ("tester", "builder", "builder"))
-    assert state["spend_usd"] == 6
+    *sessions, last = log.read_text().split("\n")[:-1]
+    assert last.endswith(" reviewer")
+    assert sorted(sessions) == sorted(
+        f"{x} {r}" for x in "abc" for r in ("tester", "builder", "builder")
+    )
+    assert state["spend_usd"] == 7
     assert not list(Path(engine.run.dir).glob("children/*/container"))
     assert "a.py" in git(f"--git-dir={engine.repo.git_dir}", "ls-tree", "--name-only", "HEAD")

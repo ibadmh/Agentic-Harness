@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
-from . import alerts, deps, merge
+from . import alerts, children, deps, merge
 from .attempts import do_task
 from .claude import Agent
 from .config import Config
@@ -24,7 +24,7 @@ from .sandbox import Sandbox
 from .scout import Scout
 from .sessions import Paused, forget_paid_credits
 from .standby import Standby
-from .state import DONE, Run
+from .state import DONE, RUNNING, Run
 
 
 class Engine:
@@ -65,10 +65,11 @@ class Engine:
             raise Paused(problem)
         self.gate.baseline()
         while True:
+            if self.cfg.workers > 1 and not state.parent:
+                children.run_all(self, merge.merge, Engine.milestone)
             while task := self.run.next_task():
                 do_task(self, task)
-                if due(self) and self.run.next_task():
-                    review(self, milestone=True)
+                self.milestone()
             if self.run.state.parent or not review(self):
                 break
         state.status = "finished"
@@ -76,3 +77,9 @@ class Engine:
         done = sum(t.status == DONE for t in state.tasks)
         left = len(state.tasks) - done + len(state.open_findings)
         self.run.event("finished", done=done, left_for_you=left)
+
+    def milestone(self) -> None:
+        """A review on the way, when enough is finished and there is more to build."""
+        going = any(t.status == RUNNING for t in self.run.state.tasks)
+        if due(self) and (going or self.run.next_task()):
+            review(self, milestone=True)

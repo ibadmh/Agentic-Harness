@@ -357,15 +357,11 @@ def settle(
         children.discard(task)
         return False
     merged = merge(e, task, folder)
-    if merged.ok:
-        task.status, task.commit, task.tests_ready = DONE, merged.commit, True
-        e.run.add_progress(child.recent_progress(1))
-        e.run.save()
+    if merged.ok:  # and recorded by the merge, so that a crash here loses nothing
         e.run.event("done", id=task.id, attempts=task.attempts, commit=task.commit[:8])
         children.discard(task)
         return True
     task.merge_tries += 1
-    e.run.event("merge_failed", id=task.id, times=task.merge_tries)
     if task.merge_tries <= 2:  # once beside the others, then alone on the latest code
         task.solo = task.merge_tries == 2
         children.hand_back(task, merged.problem)
