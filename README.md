@@ -2,7 +2,7 @@
 
 A small harness for software engineering agents. Give it a design, for a whole system or for one feature. It splits the work into tasks, builds them in containers, several at a time if you like, and lets ordinary code decide what passes. You get back a branch and a report.
 
-**What has been tried.** Version 0.1 finished one real project: 85 tasks in 48 hours, for about $102 at API prices, with three interruptions and some repairs to the harness along the way. That is one project on one PC. What is new in 0.2 (parallel tasks, the dashboard, open internet, browser tests, alerts, adopt) is mostly tested with simulated models. With real ones it has built one small tool so far, one task at a time: 9 tasks in 16 minutes, for about $3. It has not yet built a large project, or several tasks at once with real models. [evals/](evals/README.md) compares it with 0.1 and with plain Claude Code on the same small designs.
+**What has been tried.** Version 0.1 finished one real project: 85 tasks in 48 hours, for about $102 at API prices, with three interruptions and some repairs to the harness along the way. That is one project on one PC. What is new in 0.2 (parallel tasks, the dashboard, open internet, browser tests, alerts, adopt) is mostly tested with simulated models. With real ones it has built one small tool so far, one task at a time: 9 tasks in 16 minutes, for about $3. It has not yet built a large project, or several tasks at once with real models. On that tool plain Claude Code did equally well in a third of the time and for a third of the cost, so do not use the harness for something that one session can finish. Whether it pays off on larger work is not measured yet; [evals/](evals/README.md) is there to find out.
 
 ## How a run works
 
