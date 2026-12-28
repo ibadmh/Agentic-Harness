@@ -28,7 +28,7 @@ WRAP = """\
 url=@URL@ start=@START@ limit=@LIMIT@
 log=$(mktemp)
 ask() { curl -ksS -m 10 --noproxy '*' -o /dev/null -w '%{http_code}' "$url" 2>&1; }
-oom() { grep -s '^oom_kill ' /sys/fs/cgroup/memory.events; }
+oom() { grep -s '^oom_kill ' /sys/fs/cgroup/memory.events.local; }
 fail() {
   printf 'THE APP DID NOT START, so nothing was tested: %s\\nIts log ends with:\\n' "$1"
   tail -n 60 "$log"
