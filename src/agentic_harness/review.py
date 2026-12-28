@@ -16,7 +16,8 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from .claude import Answer
-from .context import packet, rules, shorten_log, template
+from .context import packet, rules, template
+from .gate import Verdict, clip
 from .repo import git
 from .sessions import STR, ask, object_schema
 from .state import DONE, QUEUED, Case, Finding, RunState, Task, write_atomic
@@ -119,8 +120,10 @@ def next_number(e: Engine) -> int:
 
 def new_ids(state: RunState) -> Iterator[str]:
     """R1-01, R1-02... and R2-01 in the next review. Never one that was used before."""
-    used = [t.id for t in state.tasks] + [i for f in state.findings for i in (f.id, f.task)]
-    n = max((int(m[1]) for i in used if (m := re.match(r"R(\d+)-", i))), default=0) + 1
+    # A fix's case has its finding's id, so the design's case ids count as used too.
+    used = [t.id for t in state.tasks] + [c.id for c in state.cases]
+    used += [i for f in state.findings for i in (f.id, f.task)]
+    n = max((int(m[1]) for i in used if (m := re.match(r"R(\d+)[-_]", i, re.I))), default=0) + 1
     return (f"R{n}-{i:02d}" for i in count(1))
 
 
@@ -150,23 +153,16 @@ def same_finding(state: RunState, title: str, file: str) -> Finding | None:
 
 def rerun_tests(e: Engine, done: list[Task], label: str, ids: Iterator[str]) -> set[str]:
     """Run finished tasks' tests again. Returns the ids of the findings that failures stand for."""
-    finished_tests = getattr(e.gate, "finished_tests", None)
-    if finished_tests is None:
-        return set()
-    failures = finished_tests(done, label).failures
-    e.repo.discard()
     still: set[str] = set()
-    for failure in failures:
-        how = "ran out of time" if failure.out.timed_out else f"exit code {failure.out.code}"
-        end = shorten_log(failure.out.text)[-3000:]
-        problem = f"`{failure.command}` fails ({how}). The end of its log:\n{end}"
+    for failure in e.gate.finished_tests(done, label).failures:
+        problem = Verdict([failure]).report(3000)
         title = f"{TESTS_FAIL} ({failure.name})"
         f = same_finding(e.run.state, title, "")
         if f is None:
             f = Finding(next(ids), title)
             e.run.state.findings.append(f)
         f.problem = f"{f.problem}\n\n{problem}" if f.id in still else problem
-        f.how_to_test = f"`{failure.command}` passes again."
+        f.how_to_test = f"`{clip(failure.command, 1000)}` passes again."
         if f.status != "dismissed":
             still.add(f.id)
     for f in e.run.state.findings:
@@ -196,6 +192,9 @@ def ask_reviewer(e: Engine, n: int, milestone: bool) -> Answer:
     unfinished = [
         {"id": t.id, "title": t.title, "status": t.status} for t in state.tasks if t.status != DONE
     ]
+    notes = [
+        f"- {t.id} {t.title}: {t.note[:500]}" for t in state.tasks if t.status == DONE and t.note
+    ]
     tests = [f for f in state.findings if f.title.startswith(TESTS_FAIL) and f.status == "open"]
     prompt = packet(
         template("review", diff="/shared/branch.diff", scope=MILESTONE if milestone else LAST),
@@ -205,6 +204,7 @@ def ask_reviewer(e: Engine, n: int, milestone: bool) -> Answer:
             ("changed_files", stat),
             ("where_to_start", where_to_start(state, diff)),
             ("unfinished_tasks", json.dumps(unfinished, indent=1) if unfinished else ""),
+            ("notes_on_finished_tasks", "\n".join(notes)),
             ("earlier_findings", earlier_findings(state)),
             ("failing_tests_already_known", "\n\n".join(f.problem for f in tests)),
         ],

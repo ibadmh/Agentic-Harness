@@ -5,6 +5,7 @@ import pytest
 from conftest import CONFIG, task, write
 
 from agentic_harness import review as module
+from agentic_harness.cases import case_problems, missing_ids
 from agentic_harness.claude import Answer
 from agentic_harness.gate import Failure, Gate, Verdict, acceptance_commands
 from agentic_harness.report import report_text
@@ -41,7 +42,7 @@ def finish(engine, *idents):
     for t in engine.run.state.tasks:
         if t.id in idents or not idents and t.status == QUEUED:
             for name in t.acceptance:
-                (engine.repo.work / name).write_text(f"# {t.id}\n")
+                (engine.repo.work / name).write_text(f"def test_it():\n    '{t.id}'\n")
             engine.repo.stage()
             t.status, t.tests_ready, t.commit = DONE, True, engine.repo.commit(t.id)
 
@@ -146,9 +147,7 @@ def test_a_fixed_finding_that_returns_is_opened_again(built):
     review(engine, milestone=True)
     assert state.findings[0].status == "fixed"
     assert review(engine)
-    assert [(f.id, f.status, f.task) for f in state.findings] == [("R1-01", "open", "R3-01")] or [
-        (f.id, f.status, f.task) for f in state.findings
-    ] == [("R1-01", "open", "R2-01")]
+    assert [(f.id, f.status, f.task) for f in state.findings] == [("R1-01", "open", "R2-01")]
 
 
 def test_rounds_are_counted_for_each_finding(built):
@@ -180,8 +179,8 @@ def test_approving_twice_repeats_no_id_and_overwrites_no_test(built):
     ids = [t.id for t in state.tasks]
     tests = [t.acceptance[0] for t in state.tasks]
     assert len(set(ids)) == len(ids) and len(set(tests)) == len(tests)
-    assert {f.id for f in state.findings} == {"R1-01", "R2-02"} or len(state.findings) == 2
-    assert (engine.repo.work / "test_review_1_01.py").read_text() == "# R1-01\n"
+    assert {f.id for f in state.findings} == {"R1-01", "R2-01"}
+    assert (engine.repo.work / "test_review_1_01.py").read_text().endswith("'R1-01'\n")
     assert len(list(engine.run.dir.glob("review-*.json"))) == 5
 
 
@@ -273,13 +272,11 @@ def test_failing_tests_of_finished_tasks_are_findings_that_code_settles(built, m
     engine, agent = built
     state = engine.run.state
     log = Output(1, "start\n" + "x" * 9000 + "\nE  assert 0 == 1")
-    monkeypatch.setattr(
-        Gate, "finished_tests", fails(("accept0", "pytest test_a.py", log)), raising=False
-    )
+    monkeypatch.setattr(Gate, "finished_tests", fails(("finished0", "pytest test_a.py", log)))
     agent.then("reviewer", says())
     assert review(engine, milestone=True)
     found = state.findings[0]
-    assert found.title == "Tests of finished tasks fail (accept0)"
+    assert found.title == "Tests of finished tasks fail (finished0)"
     assert "assert 0 == 1" in found.problem and len(found.problem) < 3500
     assert state.tasks[1].acceptance == ["test_review_1_01.py"] and state.tasks[1].files == []
     prompt = agent.prompts[0][1]
@@ -297,8 +294,10 @@ def test_failing_tests_of_finished_tasks_are_findings_that_code_settles(built, m
 
 def test_two_failures_with_one_name_are_both_kept(built, monkeypatch):
     engine, agent = built
-    both = fails(("accept0", "one", Output(1, "first")), ("accept0", "two", Output(1, "second")))
-    monkeypatch.setattr(Gate, "finished_tests", both, raising=False)
+    both = fails(
+        ("finished0", "one", Output(1, "first")), ("finished0", "two", Output(1, "second"))
+    )
+    monkeypatch.setattr(Gate, "finished_tests", both)
     agent.then("reviewer", says())
     assert review(engine)
     assert "first" in engine.run.state.tasks[1].description
@@ -308,8 +307,8 @@ def test_two_failures_with_one_name_are_both_kept(built, monkeypatch):
 def test_failing_tests_count_even_when_the_reviewer_never_answers(built, monkeypatch):
     """And they do not go round for ever."""
     engine, agent = built
-    failing = fails(("accept0", "pytest", Output(1, "no", timed_out=True)))
-    monkeypatch.setattr(Gate, "finished_tests", failing, raising=False)
+    failing = fails(("finished0", "pytest", Output(1, "no", timed_out=True)))
+    monkeypatch.setattr(Gate, "finished_tests", failing)
     for more in (True, True, False):
         agent.then("reviewer", no_answer).then("reviewer", no_answer)
         assert review(engine) is more
@@ -319,8 +318,8 @@ def test_failing_tests_count_even_when_the_reviewer_never_answers(built, monkeyp
 
 def test_a_pause_in_the_middle_of_a_review_loses_nothing(built, monkeypatch):
     engine, agent = built
-    failing = fails(("accept0", "pytest", Output(1, "no")))
-    monkeypatch.setattr(Gate, "finished_tests", failing, raising=False)
+    failing = fails(("finished0", "pytest", Output(1, "no")))
+    monkeypatch.setattr(Gate, "finished_tests", failing)
     engine.run.state.budget_usd, engine.run.state.spend_usd = 1.0, 1.0
     with pytest.raises(Paused):
         review(engine)
@@ -365,7 +364,7 @@ def test_the_test_of_a_fix_is_one_that_a_command_runs(make, known, file, expecte
 
 
 def test_a_finding_no_command_could_test_stays_open(make):
-    config = "[[gate.acceptance]]\npattern = 'all.sh'\nrun = 'sh {files}'\n"
+    config = "[[gate.acceptance]]\npattern = 'all.sh'\nrun = 'true {files}'\n"
     engine, agent = make(replace(task("a"), acceptance=["all.sh"]), config=config)
     finish(engine)
     agent.then("reviewer", says(problem()))
@@ -390,6 +389,29 @@ def test_a_fix_has_a_case_only_when_the_run_uses_cases(built):
     engine.run.state.cases = [Case("TC-01")]
     fix = module.fix_task(engine, "R2-01", found)
     assert fix and [(c.id, c.source, c.kind) for c in fix.cases] == [("R1-01", "planner", "error")]
+    assert case_problems(fix.cases[0]) == []
+    assert missing_ids(fix, {"t": "def test_r1_01_f_of_zero(): ..."}) == []
+    engine.run.state.cases = [Case("r7_01")]  # the design may use such ids too
+    assert next(module.new_ids(engine.run.state)) == "R8-01"
+
+
+def test_the_reviewer_sees_the_notes_on_finished_tasks(built):
+    engine, agent = built
+    engine.run.state.tasks[0].note = "Its new tests never failed."
+    agent.then("reviewer", says())
+    review(engine)
+    assert "- a Add a: Its new tests never failed." in agent.prompts[0][1]
+
+
+def test_finished_tests_really_run_again(built):
+    engine, agent = built
+    (engine.repo.work / "test_a.py").write_text("def test_a():\n    assert 'broken' == 'later'\n")
+    engine.repo.stage()
+    engine.repo.commit("another task breaks it")
+    agent.then("reviewer", says())
+    assert review(engine)
+    assert "assert 'broken' == 'later'" in engine.run.state.tasks[1].description
+    assert engine.repo.stage() == []
 
 
 def test_the_reviewers_paths_are_made_relative(built):
