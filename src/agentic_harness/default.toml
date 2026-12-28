@@ -69,15 +69,15 @@ pause_at_usage = 0.95   # wait for the reset at this share of the plan's 5-hour 
 outage_hours = 12.0     # how long to wait out network failures; usage limits are always waited out
 
 [sandbox]
-image = "agentic-harness-sandbox:0.1"
+image = "agentic-harness-sandbox:0.2"
 memory = "2g"
 cpus = 4.0
 pids = 512
 label = "agentic-harness=1"
 internet = "allowlist"  # or "open": any public site, logged; never your home network
-# The only hosts a container can reach with "allowlist". Installing packages always uses this list.
+# The only hosts a container can reach with "allowlist". Claude does not have to be here: sessions
+# reach it through a gateway of their own. Installing packages always uses this list.
 allow_hosts = [
-  "api.anthropic.com",
   "registry.npmjs.org",
   "pypi.org",
   "files.pythonhosted.org",
