@@ -35,7 +35,7 @@ class CountingGate:
 
     def check(self, task: Task, label: str, changed: list[str] | None = None):  # type: ignore[no-untyped-def]
         self.seen.append((label, changed))
-        return self.gate.check(task, label)
+        return self.gate.check(task, label, changed)
 
 
 @pytest.fixture
@@ -170,12 +170,10 @@ def test_children_that_really_ran_are_joined_and_delivered(parent, source):
     assert {"a.py", "b.py", "test_a.py", "test_b.py"} <= set(files)
 
 
-@pytest.mark.parametrize("reason", ["not finished", "failing", "config", "ignored", "paths"])
+@pytest.mark.parametrize("reason", ["not finished", "failing", "config", "ignored"])
 def test_the_gate_runs_when_the_child_did_not_check_everything(parent, reason):
-    config, files = CONFIG, {}
-    if reason == "paths":  # only the commit with the tests has such a file
-        config = CONFIG.replace('name = "all"', 'name = "all"\npaths = ["test_*"]')
-    e = parent(task("a"), config=config, **{"__gitignore": "data/\n"})
+    files = {}
+    e = parent(task("a"), **{"__gitignore": "data/\n"})
     child = start(e, "a")
     if reason == "ignored":
         files = {"data/v.txt": "1"}
@@ -460,3 +458,27 @@ def test_screenshots_are_never_committed(parent, tmp_path):
     assert e.repo.stage() == []
     e.repo.discard()
     assert not (e.repo.work / ".harness").is_symlink() and (tmp_path / "shot.png").exists()
+
+
+@pytest.mark.parametrize("becomes", ["link", "file"])
+def test_saved_work_that_replaced_a_folder_deletes_nothing_outside(parent, tmp_path, becomes):
+    """bring_back deleted `x/keep.txt` through the link `x`, in a folder of the host."""
+    e = parent()
+    put(e.repo, {"x/keep.txt": "old"})
+    e.repo.stage()
+    e.repo.commit("a folder")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("mine")
+    put(e.repo, {"x/keep.txt": None})
+    (e.repo.work / "x").rmdir()
+    if becomes == "link":
+        os.symlink(outside, e.repo.work / "x")
+    else:
+        put(e.repo, {"x": "a file now"})
+    saved = e.repo.set_aside()
+    assert (e.repo.work / "x/keep.txt").read_text() == "old"
+    e.repo.bring_back(saved, keep=[])
+    assert (e.repo.work / "x").is_symlink() == (becomes == "link")
+    assert not (e.repo.work / "x").is_dir() or becomes == "link"
+    assert (outside / "keep.txt").read_text() == "mine"

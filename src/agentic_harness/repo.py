@@ -199,7 +199,14 @@ class Repo:
             if path in there:
                 self._git("checkout", "--quiet", tree, "--", path)
             else:
-                (self.work / path).unlink(missing_ok=True)
+                self._delete(path)
+
+    def _delete(self, path: str) -> None:
+        """Delete a file in work/, but never through a link: that would reach the host's files."""
+        folders = [self.work / p for p in PurePosixPath(path).parents if p.name]
+        if any(f.is_symlink() or not f.is_dir() for f in folders):
+            return  # the folder itself was replaced, so the file is gone already
+        (self.work / path).unlink(missing_ok=True)
 
     def remove(self, paths: list[str]) -> None:
         self._git("rm", "--quiet", "--ignore-unmatch", "--", *paths)
@@ -268,10 +275,6 @@ class Repo:
 
     def fork_point(self, commit: str) -> str:
         return self._git("merge-base", "HEAD", commit).strip()
-
-    def changed_between(self, old: str, new: str) -> list[str]:
-        out = self._git("diff-tree", "-r", "--name-only", "--no-renames", "-z", old, new)
-        return [f for f in out.split("\0") if f]
 
     def titles(self, since: str, path: str) -> list[str]:
         """The first lines of the main line's commits that changed a file."""

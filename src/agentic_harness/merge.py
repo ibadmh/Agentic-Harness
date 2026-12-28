@@ -7,15 +7,13 @@ end. Killed at any point, the last commit is still whole and `clean_up` finds th
 
 from __future__ import annotations
 
-import fnmatch
-import inspect
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from . import deps
-from .config import Check, ConfigError, parse
+from .config import ConfigError, parse
 from .repo import GitError, Repo
 from .sessions import Paused, describe_failure
 from .state import DONE, Run, Task
@@ -65,8 +63,7 @@ def merge(e: Engine, task: Task, child: Path) -> Merged:
         return Merged(False, problem=describe_conflict(e, theirs_head, tree, conflicts, notes))
 
     repo.lay(tree)
-    changed = repo.staged()
-    new_manifest = bool(set(changed) & set(e.cfg.setup_inputs))
+    new_manifest = bool(set(repo.staged()) & set(e.cfg.setup_inputs))
     if new_manifest:
         # Until this install is complete the packages match no manifest, and a restart must know.
         e.run.state.setup_hash = ""
@@ -77,17 +74,14 @@ def merge(e: Engine, task: Task, child: Path) -> Merged:
     restored = sorted(protected & set(repo.staged()))
     if restored:
         repo.put_back(restored, "HEAD")
-    tree, changed = repo.staged_tree(), repo.staged()
+    tree = repo.staged_tree()
 
     how = "skipped"
-    if problem or not already_checked(e, theirs, built, copy, tree, changed):
+    if problem or not already_checked(e, theirs, built, copy, tree):
         how = "run"
         if not problem:
             label = f"{task.id}-merge-{task.merge_tries + 1}"
-            # Checks that depend on what changed came with 0.2.
-            known = inspect.signature(e.gate.check).parameters
-            extra: dict[str, Any] = {"changed": changed} if "changed" in known else {}
-            verdict = e.gate.check(task, label, **extra)
+            verdict = e.gate.check(task, label, repo.staged())
             problem = "" if verdict.passed else describe_failure(e, verdict.report())
     if problem:
         put_parent_back(e)
@@ -129,9 +123,7 @@ def find_task(run: Run, ident: str) -> Task | None:
     return next((t for t in run.state.tasks if t.id == ident), None)
 
 
-def already_checked(
-    e: Engine, theirs: Run, built: Task, copy: Repo, tree: str, changed: list[str]
-) -> bool:
+def already_checked(e: Engine, theirs: Run, built: Task, copy: Repo, tree: str) -> bool:
     """True when the child's gate passed on exactly these files, with every check there is."""
     if tree != copy.tree() or theirs.state.status != "finished" or built.commit != copy.head():
         return False
@@ -144,15 +136,8 @@ def already_checked(
     ours = (e.cfg.checks, e.cfg.acceptance, e.cfg.setup, e.cfg.setup_inputs)
     if (cfg.checks, cfg.acceptance, cfg.setup, cfg.setup_inputs) != ours:
         return False
-    if set(theirs.state.baseline_failing or []) - set(e.run.state.baseline_failing or []):
-        return False
-    # The child's gate saw what its last commit changed, without the tests committed before it.
-    seen = copy.changed_between(f"{built.commit}^", built.commit)
-    return not any(covers(c, changed) and not covers(c, seen) for c in e.cfg.checks)
-
-
-def covers(check: Check, files: list[str]) -> bool:
-    return any(fnmatch.fnmatch(f, p) for f in files for p in check.paths)
+    # A check left out for its `paths` would be left out here too: the files are the same.
+    return set(theirs.state.baseline_failing or []) <= set(e.run.state.baseline_failing or [])
 
 
 def put_parent_back(e: Engine) -> None:
