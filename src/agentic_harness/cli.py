@@ -24,6 +24,7 @@ from . import __version__, cases, children, dashboard, usage
 from .adopt import adopt, find_commit
 from .config import ConfigError
 from .network import SandboxError
+from .planning import no_app
 from .repo import GitError, Repo, git
 from .report import report_text
 from .runner import (
@@ -67,24 +68,9 @@ run = "pytest -q {files}"
 # url = "http://localhost:3000"
 """
 
-DESIGN = """\
-# What to build
-
-Say what it should do, for whom, and what it must not do.
-
-## Test cases
-
-| ID | Feature | Steps or input | Expected | Kind | How |
-|---|---|---|---|---|---|
-| TC-01 | Sign in | correct password | lands on the dashboard | normal | browser |
-| TC-02 | Sign in | wrong password 5 times | locked for 15 minutes | edge | api |
-
-Kind is normal, edge or error. How is unit, api or browser.
-"""
-
 
 def cmd_init(args: argparse.Namespace) -> int:
-    files = {"harness.toml": STARTER, "design.md": getattr(cases, "TEMPLATE", DESIGN)}
+    files = {"harness.toml": STARTER, "design.md": cases.TEMPLATE}
     wrote = 0
     for name, text in files.items():
         path = Path(args.repo) / name
@@ -239,6 +225,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
             known = cases.parse_cases(design)
         except cases.CaseError as e:
             raise SystemExit(f"{e}\n\nTo plan without test cases, add --no-cases.") from None
+        if not cfg.app_url and (problem := no_app(known)):
+            raise SystemExit(problem)
     base = git("rev-parse", "--verify", f"{args.base}^{{commit}}", cwd=source).strip()
     if git("status", "--porcelain", cwd=source).strip():
         print(f"note: uncommitted changes in {source} are not part of this run", file=sys.stderr)
@@ -272,8 +260,9 @@ def approve(folder: Path, budget: float | None = None) -> None:
     cap = s.budget_usd or settings(folder / "config.toml").run_budget_usd
     if s.spend_usd >= cap:
         raise SystemExit(
-            f"{s.id} has spent ${s.spend_usd:.2f} and its cap is ${cap:g}, so it would stop again "
-            f"at once. Raise the cap: agentic-harness approve {s.id} --budget {s.spend_usd + 50:.0f}"
+            f"{s.id} has spent ${s.spend_usd:.2f} and its cap is ${cap:g}, so it would stop "
+            "again at once. Raise the cap, for example with: "
+            f"agentic-harness approve {s.id} --budget {s.spend_usd + 50:.0f}"
         )
     stuck = [t for t in s.tasks if t.status == NEEDS_HUMAN]
     for t in stuck:  # approving again gives stuck tasks another chance
@@ -411,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("approve", help="allow a plan to run, or resume a paused run")
     p.add_argument("run", nargs="?")
     p.add_argument("--budget", type=dollars, metavar="USD",
-                   help="a new spending cap for this whole run; 0 goes back to the setting")  # fmt: skip
+                   help="the run's new spending cap in total; 0 means the setting")  # fmt: skip
     p.set_defaults(func=cmd_approve)
     p = sub.add_parser("adopt", help="use your own commit as the result of a given-up task")
     p.add_argument("run")

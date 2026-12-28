@@ -128,7 +128,10 @@ def opened(run: Run, login: dict[str, str]) -> Iterator[Engine]:
     standby.wait(run.event)
     with sandbox.running():
         scout = make_scout(cfg)
-        engine = Engine(cfg, run, Repo(run.dir), sandbox, ClaudeCode(sandbox), scout, standby)
+        # Only a plan has usage windows to watch, so an API key must not count as one.
+        has_plan = "CLAUDE_CODE_OAUTH_TOKEN" in login
+        agent = ClaudeCode(sandbox, internet=cfg.internet == "open", plan=has_plan)
+        engine = Engine(cfg, run, Repo(run.dir), sandbox, agent, scout, standby)
         if cfg.roles["scout"].provider != "none":
             sandbox.on_question = partial(answer_question, engine)
         yield engine

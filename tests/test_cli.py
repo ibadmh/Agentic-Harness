@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from conftest import CONFIG, LocalSandbox, task, write
 
-from agentic_harness import cases, cli, runner
+from agentic_harness import cli, runner
 from agentic_harness.config import ConfigError, parse
 from agentic_harness.repo import git
 from agentic_harness.report import report_text
@@ -160,22 +160,35 @@ def planning(source, tmp_path, monkeypatch):
     return ["plan", str(source), "--design", str(design)]
 
 
-def test_a_design_without_cases_stops_before_anything_is_paid(planning, monkeypatch):
-    def refuse(design):
-        raise cases.CaseError("the design has no test cases")
-
-    monkeypatch.setattr(cases, "parse_cases", refuse)
-    with pytest.raises(SystemExit, match="no test cases"):
+def test_a_design_without_cases_stops_before_anything_is_paid(planning):
+    with pytest.raises(SystemExit, match="no test case table") as stop:
         cli.main(planning)
+    assert "--no-cases" in str(stop.value)
     assert runner.runs() == []
     assert cli.main([*planning, "--no-cases"]) == 0
     assert Run.load(runner.runs()[0]).state.cases == []
 
 
-def test_the_cases_of_a_design_are_kept_in_the_run(planning, monkeypatch):
-    monkeypatch.setattr(cases, "parse_cases", lambda design: [Case("TC-01", design)])
+def add_case(planning, how):
+    table = "| ID | Feature | Steps | Expected | Kind | How |\n|---|---|---|---|---|---|\n"
+    with open(planning[-1], "a") as f:
+        f.write(f"\n## Test cases\n\n{table}| TC-01 | f | s | e | normal | {how} |\n")
+
+
+def test_the_cases_of_a_design_are_kept_in_the_run(planning):
+    add_case(planning, "unit")
     assert cli.main(planning) == 0
-    assert Run.load(runner.runs()[0]).state.cases == [Case("TC-01", "Build a thing.")]
+    assert Run.load(runner.runs()[0]).state.cases == [Case("TC-01", "f", "s", "e")]
+
+
+def test_a_browser_case_needs_an_app(planning, source):
+    add_case(planning, "browser")
+    with pytest.raises(SystemExit, match="TC-01: there is no app"):
+        cli.main(planning)
+    assert runner.runs() == []
+    app = '[app]\nstart = "x"\nurl = "http://localhost:1"\n'
+    (source / "harness.toml").write_text(app + CONFIG)
+    assert cli.main(planning) == 0
 
 
 # -- approve ---------------------------------------------------------------------------------
@@ -364,6 +377,21 @@ def test_adopt_needs_a_known_commit_and_an_idle_harness(given_up, capsys):
     with pytest.raises(SystemExit, match="already working"):
         cli.main(["adopt", "r", "a", "fix"])
     del held
+
+
+@pytest.mark.parametrize(("name", "plan"), [(PLAN, True), (KEY, False)])
+def test_only_a_plan_sign_in_has_usage_windows(given_up, name, plan):
+    with runner.opened(Run.load(given_up), {name: "x"}) as engine:
+        assert engine.agent.plan is plan
+
+
+def test_a_note_names_the_cases_that_the_fix_does_not_test(given_up, source):
+    run = Run.load(given_up)
+    run.state.tasks[0].cases = [Case("TC-01"), Case("TC-02")]
+    run.save()
+    commit(source, a=GOOD_A, test_a=TEST_A.replace("test_f", "test_tc_01_f"))
+    assert cli.main(["adopt", "r", "a", "fix"]) == 0
+    assert "No test names TC-02." in Run.load(given_up).state.tasks[0].note
 
 
 # -- the report ------------------------------------------------------------------------------

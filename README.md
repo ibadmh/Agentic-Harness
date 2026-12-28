@@ -1,13 +1,13 @@
 # agentic-harness
 
-A small harness for software engineering agents. Give it a design, for a whole system or for one feature. It splits the work into tasks, builds them one at a time in a container, and lets ordinary code decide what passes. You get back a branch and a report.
+A small harness for software engineering agents. Give it a design, for a whole system or for one feature. It splits the work into tasks, builds them in containers, several at a time if you like, and lets ordinary code decide what passes. You get back a branch and a report.
 
-Version 0.1 is an early release: the loop is tested against simulated models and real containers, and has not yet finished a large project.
+**What has been tried.** Version 0.1 finished one real project: 85 tasks in 48 hours, for about $102 at API prices, with three interruptions and some repairs to the harness along the way. That is one project on one PC. What is new in 0.2 (parallel tasks, the dashboard, open internet, browser tests, alerts, adopt) is tested with simulated models and small throwaway repos. It has not yet built a real project.
 
 ## How a run works
 
 ```
-your design -> plan (Opus) -> you approve
+your design, with test cases -> plan (Opus) -> you approve
                                   |
    .------------------------------'
    v
@@ -16,17 +16,20 @@ your design -> plan (Opus) -> you approve
                      '------ fails -----'   3 retries, then one try by Opus,
                                             then the task is left for you
 
- all tasks done -> review (Opus) -> blocking findings become tasks -> branch + report
+ every 12 tasks, and at the end: review (Opus) -> blocking findings become tasks
+ all done -> branch + report
 ```
+
+With `workers = 3`, up to three tasks that do not depend on each other are built at the same time. Each is a child run: the harness calling itself, with its own copy of the repo and its own containers. Finished work joins the main line one task at a time and is checked again there. A conflict goes back to the child once.
 
 A local model in [Ollama](https://ollama.com) acts as a scout: it answers search questions that Claude asks with a `scout` command while it works, and shortens long logs. That way the paid models read less. It never edits code, and runs work without it.
 
 ## The ideas behind it
 
-- **One task, one fresh session.** Long conversations drift. Every session starts empty and gets the same short packet: project rules, goal, task, relevant files, recent progress, and the last failure.
+- **One task, one fresh session.** Long conversations drift. Every session starts empty and gets the same short packet: project rules, goal, task, recent progress, and the last failure.
 - **State lives in files and git.** If the machine restarts, a run continues from the last commit.
-- **Code has the last word.** The tests are written before the feature and restored before every check, so a builder cannot pass by weakening them.
-- **Models work in a box.** The container sees a copy of the files, without the git history. It reaches Claude and the package registries, and nothing else. Checks run with no network at all.
+- **Code has the last word.** A task's tests are written before its code and must fail first. They are put back before every check, and so are the project's older tests and `conftest.py`, unless the plan you approved lets the task change them. A builder can still write code that only satisfies the tests, so good test cases matter.
+- **Models work in a box.** The container sees a copy of the files, without the git history. Its only way out is a proxy with a list of allowed hosts, unless you choose open internet (below). Checks run with no network at all.
 - **Nothing is merged or pushed.** The result is a new branch in your local repo.
 
 ## Set up
@@ -37,22 +40,34 @@ You need Linux or WSL2, Docker, [uv](https://docs.astral.sh/uv/) and a Claude si
 uv tool install git+https://github.com/ibadmh/Agentic-Harness
 agentic-harness build-image
 agentic-harness sign-in    # opens a link to sign in with a Claude plan
+agentic-harness set-webhook    # optional: alerts in a Discord channel
 agentic-harness doctor
 ```
 
-An API key works too: put `ANTHROPIC_API_KEY=...` in `~/.agentic-harness/credentials` and run `chmod 600` on it. A plan's token uses that plan's limits; a key is billed separately. When a plan's limit is reached, the run waits and continues by itself after the reset. If it notices paid usage credits being used, it pauses, but the session that started using them has then already finished. To rule that out, turn usage credits off in your Claude settings.
+An API key works too: put `ANTHROPIC_API_KEY=...` in `~/.agentic-harness/credentials` and run `chmod 600` on it. A plan's token uses that plan's limits; a key is billed per token. If both are there, the plan's token is used, and the harness says so when it uses a key. When a plan's limit is reached, the run waits and continues by itself after the reset. If it notices paid usage credits being used, it pauses, but the session that started using them has then already finished. To rule that out, turn usage credits off in your Claude settings.
 
 ## Use it
 
 ```bash
-agentic-harness init ~/code/my-app          # writes harness.toml; edit it for your project
-agentic-harness plan ~/code/my-app --design design.md
+agentic-harness init ~/code/my-app          # writes harness.toml and design.md; edit both
+agentic-harness plan ~/code/my-app --design ~/code/my-app/design.md
 agentic-harness approve                     # after reading the plan
 agentic-harness work                        # runs until everything is done
-agentic-harness status
+agentic-harness status                      # tasks, cost per role, failures, findings
+agentic-harness dashboard                   # the same live, at http://127.0.0.1:8765
+agentic-harness scout                       # how much the local model was used
 ```
 
-If a run pauses, for example because it reached its spending cap, `agentic-harness status` says why and `agentic-harness approve` followed by `work` continues it. To have runs survive a reboot, run `agentic-harness work --forever` as a service; there is an example in [`examples/agentic-harness.service`](examples/agentic-harness.service).
+**Test cases.** A design needs a table of test cases: what you do, what should happen, and whether a unit test, an API call or a browser shows it. `init` writes an example. `plan` stops without one before it costs anything, unless you add `--no-cases`. Every case must belong to a task, and its id must appear in that task's tests.
+
+**When a run pauses**, `status` says why, and `approve` followed by `work` continues it. A run that reached its spending cap needs a higher one: `agentic-harness approve <run> --budget 200`. The number is the total for the run, not an addition.
+
+**When a task is given up** (after 5 failed tries), the other tasks carry on. You get one alert with a diagnosis, if you set up a webhook. The alert contains details of your project, and Discord receives them. Then either:
+
+- run `approve` again, which gives the task a fresh set of tries, or
+- fix it yourself and hand it in: `agentic-harness adopt <run> <task> <commit or branch>`. It takes over everything on your branch that the run does not have, and only if the checks pass. The task's own tests were removed when it was given up, so your commit should bring tests. `agentic-harness deliver <run>` first gives you the run's code to branch from. Stop the background service while you do this.
+
+**To survive a reboot**, run `agentic-harness work --forever` as a service; there is an example in [`examples/agentic-harness.service`](examples/agentic-harness.service).
 
 ## Settings
 
@@ -63,15 +78,26 @@ Your project's `harness.toml` overrides [`default.toml`](src/agentic_harness/def
 model = "claude-haiku-5-5"
 ```
 
-Spending caps use Claude Code's own estimate at API prices, and a session can go slightly past its cap.
+Spending caps use Claude Code's own estimate at API prices, and a session can go slightly past its cap. A session that was cut off is counted with an estimate.
+
+| Setting | What it does |
+|---|---|
+| `limits.workers` | Tasks built at the same time. Each needs memory for its own container, 2 GB by default. |
+| `gate.parallel_checks` | Checks that run at the same time. |
+| `paths` of a check | Skips that check when a task changed no such file. |
+| `[app]` | How to start your app and its address, so that cases can be tested in a real browser (Chromium). |
+| `sandbox.internet` | `"allowlist"` (default) or `"open"`. |
+
+**Open internet has a risk.** With `"open"`, sessions can read any public website. Every host is logged and your home network stays blocked. But a malicious page could talk a model into sending your code somewhere. Keep `"allowlist"` for private projects.
 
 ## Limits of this version
 
-- One run and one container at a time.
+- One run at a time. Three workers use a plan's 5-hour window about three times as fast, so that window can become the limit.
 - Tasks must be provable by commands that need no network and no GPU.
-- The builder's sign-in token is inside its container. The proxy limits where it could be sent, but do not point the harness at code you do not trust.
+- Do not point the harness at code you do not trust. Containers and the proxy limit the damage that a model can do, but they are not made for hostile repos, and a project's `harness.toml` can change the sandbox settings.
+- The dashboard only shows; it changes nothing. It answers this machine only.
 - A local model can only be the scout. It searches; it does not write code.
 
 ## Read the code
 
-Start with [`engine.py`](src/agentic_harness/engine.py), the state machine. Then [`context.py`](src/agentic_harness/context.py) (what a session is told), [`gate.py`](src/agentic_harness/gate.py) (what counts as passing), [`sandbox.py`](src/agentic_harness/sandbox.py) (the box), and [`state.py`](src/agentic_harness/state.py) (what is saved).
+Start with [`engine.py`](src/agentic_harness/engine.py), the state machine, and [`attempts.py`](src/agentic_harness/attempts.py), one task from start to finish. Then [`context.py`](src/agentic_harness/context.py) (what a session is told), [`gate.py`](src/agentic_harness/gate.py) (what counts as passing), [`sandbox.py`](src/agentic_harness/sandbox.py) (the box), and [`state.py`](src/agentic_harness/state.py) (what is saved).

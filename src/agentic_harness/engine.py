@@ -22,7 +22,7 @@ from .repo import Repo
 from .review import review
 from .sandbox import Sandbox
 from .scout import Scout
-from .sessions import Paused
+from .sessions import Paused, forget_paid_credits
 from .standby import Standby
 from .state import DONE, Run
 
@@ -51,6 +51,8 @@ class Engine:
     def execute(self) -> None:
         state = self.run.state
         state.status, state.note = "approved", ""
+        if not state.parent:
+            forget_paid_credits(self)
         cut = self.run.requeue_interrupted()
         if cut:
             self.run.event("recovered", tasks=",".join(cut))
