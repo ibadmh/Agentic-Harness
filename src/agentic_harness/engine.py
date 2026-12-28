@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
-from . import deps, merge
+from . import alerts, deps, merge
 from .attempts import do_task
 from .claude import Agent
 from .config import Config
@@ -54,6 +54,7 @@ class Engine:
         state.status, state.note = "approved", ""
         if not state.parent:
             forget_paid_credits(self)
+            alerts.send_waiting(self)
         merge.clean_up(self)
         cut = self.run.requeue_interrupted()
         if cut:

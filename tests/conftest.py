@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from agentic_harness import alerts
 from agentic_harness.claude import Answer
 from agentic_harness.config import parse
 from agentic_harness.engine import Engine
@@ -56,6 +57,8 @@ class FakeAgent:
         return self
 
     def ask(self, role, prompt, schema, log, *, writable):  # type: ignore[no-untyped-def]
+        if role.name == "diagnoser" and [r for r, _ in self.script[:1]] != ["diagnoser"]:
+            return Answer(None, "not scripted")  # only the tests of alerts care about it
         assert self.script, f"unexpected session: {role.name}"
         expected, act = self.script.pop(0)
         assert role.name == expected
@@ -73,6 +76,17 @@ def write(**files: str) -> Callable[[Path], object]:
             (work / f"{name}.py").write_text(text)
 
     return act
+
+
+@pytest.fixture(autouse=True)
+def no_real_alerts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stuck task in a test must not reach the owner's own Discord channel."""
+
+    def refuse(*_: object) -> None:
+        raise OSError("tests do not send alerts")
+
+    monkeypatch.setattr(alerts, "webhook", lambda: "")
+    monkeypatch.setattr(alerts, "post", refuse)
 
 
 @pytest.fixture
