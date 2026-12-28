@@ -3,7 +3,6 @@ import os
 import signal
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -12,7 +11,7 @@ import pytest
 from conftest import FakeAgent, LocalSandbox, task, write
 
 from agentic_harness import children, schedule
-from agentic_harness.children import Children, run_all, scout_lock, started
+from agentic_harness.children import Children, run_all, started
 from agentic_harness.claude import NeedsPerson
 from agentic_harness.config import parse
 from agentic_harness.engine import Engine
@@ -198,6 +197,22 @@ def test_one_child_pauses_while_the_others_finish(make, lab):
     assert engine.run.state.spend_usd == 8
 
 
+def test_the_parents_console_shows_what_the_children_print(make, lab, capsys):
+    engine, _ = make(task("a"), config=THREE)
+    lab.looks["a"] = 3
+    work = lab.work
+
+    def loud(folder):
+        with (folder / "child.log").open("a") as f:
+            f.write("local model  builder a\nhalf a li")
+        return work(folder)
+
+    lab.work = loud
+    run_all(engine, merge)
+    out = capsys.readouterr().out
+    assert out.count("a | local model  builder a") == 1 and "half" not in out
+
+
 def test_a_crashed_child_is_started_again_twice_at_most(make, lab):
     engine, _ = make(task("a"), config=THREE)
     lab.crash["a"] = 2
@@ -353,7 +368,7 @@ def test_spending_is_counted_once_over_restarts_and_usage_is_passed_on(make, lab
     assert Run.load(folder).state.plan_used == {"five_hour": 0.4}
 
 
-# -- standby and the local model ---------------------------------------------------------------
+# -- standby ------------------------------------------------------------------------------------
 
 
 def test_standby_starts_nothing_new_while_children_run(make, lab, tmp_path):
@@ -374,24 +389,6 @@ def test_standby_starts_nothing_new_while_children_run(make, lab, tmp_path):
 
     run_all(engine, merging)
     assert waits == [["a", "b", "c"]] and lab.starts[-1] == "d"
-
-
-def test_questions_to_the_local_model_wait_for_each_other(tmp_path):
-    child = tmp_path / "children" / "a"
-    child.mkdir(parents=True)
-    order = []
-
-    def ask():
-        with scout_lock(child):
-            order.append("child")
-
-    with scout_lock(tmp_path):
-        t = threading.Thread(target=ask)
-        t.start()
-        time.sleep(0.1)
-        order.append("parent")
-    t.join(5)
-    assert order == ["parent", "child"]
 
 
 # -- restarts ----------------------------------------------------------------------------------

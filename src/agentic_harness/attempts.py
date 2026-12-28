@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from . import alerts, deps, testing
 from .context import shorten_log, task_packet
 from .repo import GitError
+from .scout import LOG_CHARS
 from .sessions import STR, Paused, ask, describe_failure, object_schema
 from .state import DONE, NEEDS_HUMAN, RUNNING, Task
 
@@ -132,7 +133,7 @@ def check(e: Engine, task: Task, label: str) -> tuple[list[str], dict[str, Any]]
     return changed, {
         "checks": verdict.names(),
         "timed_out": verdict.timed_out,
-        "report": describe_failure(e, verdict.report()),
+        "report": describe_failure(e, verdict.report(), verdict.report(limit=LOG_CHARS)),
     }
 
 

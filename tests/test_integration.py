@@ -87,6 +87,32 @@ def test_three_workers_build_review_and_finish_a_whole_run(make, tmp_path):
     assert [progress.count(f"{x} Add {x}: built") for x in "abc"] == [1, 1, 1]
 
 
+def test_a_long_failure_is_summed_up_by_the_local_model_and_logged(make, capsys):
+    class Scout:
+        read = ""
+
+        def shorten(self, log):
+            self.read = log
+            return "a.py: line 1"
+
+        def take(self):
+            return {"model": "small", "purpose": "summary", "log_chars": len(self.read),
+                    "seconds": 3.0, "tokens_in": 900, "tokens_out": 20, "calls": 1}  # fmt: skip
+
+    engine, agent = make(task("a"))
+    engine.scout = scout = Scout()
+    long = TEST_A + "    print('x' * 60000)\n    assert f() == 2\n"
+    agent.then("tester", write(test_a=long.replace("== 1", "in (1, 2)")))
+    agent.then("builder", write(a=GOOD_A)).then("builder", write(a=GOOD_A.replace("1", "2")))
+    agent.then("reviewer", nothing)
+    engine.execute()
+    assert engine.run.state.tasks[0].status == DONE and 6000 < len(scout.read) <= 24_000
+    assert "Summary by a small model, may be wrong:\na.py: line 1" in agent.prompts[2][1]
+    line = json.loads((engine.run.dir / "logs" / "scout.jsonl").read_text())
+    assert (line["role"], line["task"], line["tokens_in"]) == ("builder", "a", 900)
+    assert "local model  builder a  summary  3s  900 in / 20 out" in capsys.readouterr().out
+
+
 def test_files_that_git_ignores_are_reported(make):
     def build(work):
         write(a=GOOD_A)(work)

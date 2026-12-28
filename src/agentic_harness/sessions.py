@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import usage
 from .claude import Answer, NeedsPerson, Outage, UsageLimit, measure, read_lines
 from .context import FAILURE_CHARS, save_packet, shorten_log
 from .network import SandboxError
@@ -72,6 +73,7 @@ def ask(e: Engine, role: str, prompt: str, schema: dict[str, Any], name: str) ->
             label = unused_label(e.run, name)
             save_packet(e.run, label, prompt)
         e.run.event("ask", role=role, packet=label)
+        e.asking = (role, label)
         log = e.run.dir / "logs" / f"{label}.json"
         start = time.monotonic()
         error: BaseException | None = None
@@ -263,34 +265,35 @@ def ask_scout[T](e: Engine, question: Callable[[], T], otherwise: T) -> T:
         e.standby.wait(e.run.event)
         try:
             return question()
-        except OSError as err:  # a game stops Ollama, and it needs a moment to come back
-            reason = repr(err)
-            e.sleep(10)
-        except Exception as err:
-            reason = repr(err)
+        except TimeoutError:  # it is there but slow, and asking again would take as long
             break
-    e.run.event("scout_failed", reason=reason[:200])
-    return otherwise
+        except OSError:  # a game stops Ollama, and it needs a moment to come back
+            e.sleep(10)
+        except Exception:
+            break
+    return otherwise  # `usage.note` tells why
 
 
 def answer_question(e: Engine, question: str, look: Look) -> str:
     """`scout "..."` from inside a session. Kept in the log, to judge how good it is."""
-    start = time.monotonic()
-    answer = e.scout.answer(question, look)
-    seconds = round(time.monotonic() - start)
-    with (e.run.dir / "logs" / "scout.jsonl").open("a", encoding="utf-8") as f:
-        f.write(json.dumps({"question": question, "answer": answer, "s": seconds}) + "\n")
-    e.run.event("scout", seconds=seconds, question=question[:100])
-    return answer
+    asking = e.asking
+    try:
+        return e.scout.answer(question, look)
+    finally:
+        usage.note(e, *asking)
 
 
-def describe_failure(e: Engine, report: str) -> str:
-    """The raw end of the log always goes in; the scout's summary only comes on top."""
-    short = shorten_log(report)
-    if len(report) <= len(short):
+def describe_failure(e: Engine, report: str, whole: str = "") -> str:
+    """The raw end of the log always goes in; the scout's summary only comes on top.
+
+    `whole` is the same report with more of each log, for the scout to read.
+    """
+    # Several failures, each already cut to its share. Another cut would drop the middle ones.
+    shared = FAILURE_CHARS < len(report) <= FAILURE_CHARS * 3 // 2
+    short = report.strip() if shared else shorten_log(report)
+    log = whole or report
+    if len(log) <= FAILURE_CHARS * 3 // 2:
         return short
-    if len(report) <= FAILURE_CHARS * 3 // 2:
-        # Several failures, each already cut to its share. Another cut would drop the middle ones.
-        return report.strip()
-    summary = ask_scout(e, lambda: e.scout.shorten(report), "")
+    summary = ask_scout(e, lambda: e.scout.shorten(log), "")
+    usage.note(e, *e.asking)
     return f"Summary by a small model, may be wrong:\n{summary}\n\n{short}" if summary else short

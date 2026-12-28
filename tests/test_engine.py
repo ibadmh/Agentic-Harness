@@ -264,6 +264,9 @@ def test_lost_scout_connection_is_retried(make):
     replies = [ConnectionRefusedError(), "a.py: line 3"]
 
     class Scout:
+        def take(self):
+            return None
+
         def shorten(self, log):
             reply = replies.pop(0)
             if isinstance(reply, Exception):
