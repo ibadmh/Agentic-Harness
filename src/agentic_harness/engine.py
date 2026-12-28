@@ -13,13 +13,13 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
-from . import deps
+from . import deps, merge
 from .attempts import do_task
 from .claude import Agent
 from .config import Config
 from .gate import Gate
 from .repo import Repo
-from .review import review
+from .review import due, review
 from .sandbox import Sandbox
 from .scout import Scout
 from .sessions import Paused, forget_paid_credits
@@ -47,16 +47,17 @@ class Engine:
         self.gate = Gate(cfg, run, repo, sandbox)
         self.paid_credits = False
         self.undone: set[str] = set()  # older tests the current task's builder tried to change
+        self.ignored: list[str] = []  # files that git ignored already when the task started
 
     def execute(self) -> None:
         state = self.run.state
         state.status, state.note = "approved", ""
         if not state.parent:
             forget_paid_credits(self)
+        merge.clean_up(self)
         cut = self.run.requeue_interrupted()
         if cut:
             self.run.event("recovered", tasks=",".join(cut))
-        self.repo.discard()
         self.standby.wait(self.run.event)
         problem = deps.install(self.cfg, self.run, self.repo, self.sandbox)
         if problem:
@@ -65,6 +66,8 @@ class Engine:
         while True:
             while task := self.run.next_task():
                 do_task(self, task)
+                if due(self) and self.run.next_task():
+                    review(self, milestone=True)
             if self.run.state.parent or not review(self):
                 break
         state.status = "finished"

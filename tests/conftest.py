@@ -33,8 +33,11 @@ class LocalSandbox:
     def __init__(self, work: Path):
         self.work = work
 
-    def check(self, script: str, log: Path) -> Output:
-        p = subprocess.run(script, shell=True, cwd=self.work, capture_output=True, text=True)
+    def check(self, script: str, log: Path, *, work: Path | None = None) -> Output:
+        p = subprocess.run(
+            script, shell=True, cwd=work or self.work, capture_output=True, text=True,
+            executable="/bin/bash",
+        )  # fmt: skip
         return Output(p.returncode, p.stdout + p.stderr)
 
     setup = check
