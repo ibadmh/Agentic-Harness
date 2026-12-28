@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import re
 import statistics
 import time
 from collections.abc import Iterable, Iterator
@@ -43,7 +44,9 @@ def note(e: Engine, role: str, session: str) -> None:
     `session` is the name of the session that asked, such as `T07-1-builder` or `T07-tests-1`.
     """
     if use := e.scout.take():
-        ids = [t.id for t in e.run.state.tasks if session.startswith(f"{t.id}-")]
+        # `a-1-builder` is the first try of task a, even if there is a task a-1 too.
+        ids = [t.id for t in e.run.state.tasks
+               if re.match(re.escape(t.id) + r"-(\d+|tests)-", session)]  # fmt: skip
         record(e.run, {**use, "role": role, "task": max(ids, key=len, default="")})
 
 
@@ -126,7 +129,7 @@ def show(folder: Path) -> int:
         return 0
     share = t["busy_share"]
     of_run = f", {share:.1%} of the {_span(t['run_seconds'])} the run worked" if share else ""
-    print(f"The local model was used {t['uses']} times and was busy for "
+    print(f"The local model was used {t['uses']} time{'s' * (t['uses'] != 1)} and was busy for "
           f"{_span(t['busy_seconds'])}{of_run}.")  # fmt: skip
     if t["all"]["uncounted"]:
         print(f"{t['all']['uncounted']} of these have no token counts, so the sums leave them out.")

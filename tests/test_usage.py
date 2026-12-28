@@ -48,13 +48,11 @@ def ollama():
 
 
 @pytest.fixture
-def scout_at(tmp_path):
+def scout_at():
     def build(server, minutes=1.0):
         url = f"http://127.0.0.1:{server.server_address[1]}"
         cfg = parse(f'[ollama]\nurl = "{url}"\n[roles.scout]\ntimeout_minutes = {minutes}\n')
-        scout = OllamaScout(cfg)
-        scout.lock = tmp_path / "scout.lock"  # not the one that real runs on this machine use
-        return scout
+        return OllamaScout(cfg)
 
     return build
 
@@ -80,7 +78,7 @@ def test_a_question_adds_up_all_its_calls(make, ollama, scout_at, capsys):
     engine, _ = make(task("T07"), task("T07-1"))
     engine.scout = scout_at(ollama)
     assert engine.scout.answer("Where is LIMIT?", look) == "a.py:1"
-    usage.note(engine, "builder", "T07-1-builder")
+    usage.note(engine, "builder", "T07-1-1-builder")
     (line,) = log_of(engine.run)
     assert line["at"] and line.pop("at") and line.pop("seconds") >= 0
     assert line == {
@@ -92,15 +90,17 @@ def test_a_question_adds_up_all_its_calls(make, ollama, scout_at, capsys):
     shown = capsys.readouterr().out
     assert "local model  builder T07-1  question  0s  2,000 in / 100 out  1 look-up  ok" in shown
     assert '"Where is LIMIT?"' in shown
-    usage.note(engine, "builder", "T07-1-builder")  # nothing new, so nothing is written twice
+    usage.note(engine, "builder", "T07-1-1-builder")  # nothing new, so nothing is written twice
     assert len(log_of(engine.run)) == 1
 
 
 def test_a_log_summary_is_logged_too(make, ollama, scout_at, capsys):
-    ollama.reply = lambda body: {"message": {"content": "a.py:3 failed"}, **COUNTS}
+    asked = []
+    ollama.reply = lambda body: asked.append(body) or {"message": {"content": "a.py:3 failed"}}
     engine, _ = make(task("a"))
     engine.scout = scout_at(ollama)
     assert engine.scout.shorten("x" * 52_000) == "a.py:3 failed"
+    assert asked[0]["think"] is False
     usage.note(engine, "builder", "a-1-builder")
     (line,) = log_of(engine.run)
     assert (line["purpose"], line["log_chars"], line["question"]) == ("summary", 52_000, "")
@@ -212,7 +212,7 @@ def test_a_question_does_not_wait_for_another_process_for_ever(ollama, scout_at,
     hold = (
         "import fcntl,sys; f=open(sys.argv[1],'w'); fcntl.flock(f,2); print(1,flush=True); input()"
     )
-    command = [sys.executable, "-c", hold, str(scout.lock)]
+    command = [sys.executable, "-c", hold, str(scout_module.LOCK)]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as other:
         assert other.stdout.readline() == b"1\n"
         with pytest.raises(TimeoutError, match="busy"):
@@ -229,6 +229,14 @@ def test_no_local_model_leaves_no_line(make):
     assert isinstance(engine.scout, NoScout)
     usage.note(engine, "builder", "a-1-builder")
     assert not (engine.run.dir / "logs" / "scout.jsonl").exists()
+
+
+def test_the_name_of_a_session_gives_its_task(make):
+    engine, _ = make(task("T07"), task("T07-1"))
+    engine.scout = type("Scout", (), {"take": lambda self: use()})()
+    for name in ("T07-1-builder", "T07-tests-2", "T07-1-1-builder", "T07-1-tests-1", "review-1"):
+        usage.note(engine, "builder", name)
+    assert [x["task"] for x in log_of(engine.run)] == ["T07", "T07", "T07-1", "T07-1", ""]
 
 
 # -- writing ---------------------------------------------------------------------------------

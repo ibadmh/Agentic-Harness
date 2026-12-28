@@ -50,6 +50,9 @@ ANSWER_SECONDS = 60  # a paid model is waiting, so stop looking around after thi
 # 110 seconds, so a question that starts later than this would be answered for nobody.
 PATIENCE = {"question": 40.0, "summary": 300.0}
 
+# One per machine, like Ollama: child runs are processes of their own.
+LOCK = Path(tempfile.gettempdir()) / f"agentic-harness-scout-{os.getuid()}.lock"
+
 CONNECT_SECONDS = 5
 
 LOG_CHARS = 24_000  # the end of a log that fits into the model's context
@@ -122,8 +125,6 @@ class OllamaScout:
         self.role = cfg.roles["scout"]
         self.url = cfg.ollama_url + "/api/chat"
         self.num_ctx = cfg.ollama_num_ctx
-        # One per machine, like Ollama: child runs are processes of their own.
-        self.lock = Path(tempfile.gettempdir()) / f"agentic-harness-scout-{os.getuid()}.lock"
         self.mine = threading.local()  # sessions ask from their own threads, at the same time
 
     def take(self) -> dict[str, Any] | None:
@@ -169,7 +170,7 @@ class OllamaScout:
     @contextlib.contextmanager
     def _alone(self, patience: float) -> Iterator[None]:
         """One use at a time. Two at once push each other out of Ollama's cache, or time out."""
-        fd = os.open(self.lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             end = time.monotonic() + patience
             while True:
@@ -275,7 +276,8 @@ class OllamaScout:
                         "the error message copied exactly. At most 15 lines. Suggest no fixes.\n\n"
                         + log[-LOG_CHARS:],
                     }
-                ]
+                ],
+                think=False,  # copying lines needs none, and it made a long log take minutes
             )
             use["answer"] = str(reply["content"]).strip()[:3000]
         return str(use["answer"])

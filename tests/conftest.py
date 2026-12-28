@@ -72,6 +72,12 @@ def write(**files: str) -> Callable[[Path], object]:
     return act
 
 
+@pytest.fixture(autouse=True)
+def own_scout_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without this a test waits for real runs on this machine that use the local model."""
+    monkeypatch.setattr("agentic_harness.scout.LOCK", tmp_path / "scout.lock")
+
+
 @pytest.fixture
 def source(tmp_path: Path) -> Path:
     path = tmp_path / "source"
