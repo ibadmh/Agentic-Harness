@@ -44,6 +44,7 @@ python evals/run.py score ~/try/notes --name notes --way "claude by hand" --run 
 - A builder gets `design.md` and the files in `start/`, in a fresh repo outside this one. It never sees `hidden/`, `reference/` or this folder.
 - Scoring works on a copy, in a container without a network and without a sign-in. The hidden tests are added only after the project's own tests have run.
 - Each hidden test quotes the sentences of the design that it follows from, and uses only commands, routes and labels that the design names.
+- A correct build must not fail. If a hidden test turns out to ask for something that the design does not say, correct the test and score every build again, whichever way it favours.
 - A check that could not run, such as a browser check without a browser, is "not run". It never counts as passed.
 - `reference/` has a correct solution that passes everything, and `broken.toml` lists mistakes with the exact tests that catch each one. `EVALS=1 uv run pytest -m slow -n 4` proves both.
 
@@ -67,7 +68,9 @@ Measured with 0.1 in December 2026, at API prices as estimated by Claude Code:
 | a change to that tool | 4 | $2.40 |
 | a large private project | 85 | $102, or $1.20 per task |
 
-From this, expect about $3 to $8 for a harness run of `tally` and $8 to $15 for `ledger` or `notes`. That is a guess: these designs are stricter than the ones measured, and there is no measurement yet for 0.2 or for the single session. Do one `tally` run of each way first, and replace these numbers.
+Version 0.2 with one worker built `tally` once: 9 tasks, $3.17, 16 minutes and about an eighth of a 5-hour window.
+
+From this, expect about $3 to $8 for a harness run of `tally` and $8 to $15 for `ledger` or `notes`. That is a guess, and there is no measurement yet for the single session. Do one `tally` run of each way first, and replace these numbers.
 
 ## Limits
 

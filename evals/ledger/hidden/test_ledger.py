@@ -496,7 +496,7 @@ def test_odd_requests(ledger):
     for time in ("0001-01-01T00:00:00", "9999-12-31T23:59:59", "9999-12-31T23:59:59-10:00"):
         assert ledger.send(row.format(time)).status in (200, 400), time
     assert ledger.send('1,main,2026-03-01T12:00:00,1,EUR,"open').status == 400
-    assert ledger.ask("POST", f"/entries/{'9' * 30}/reverse", {"time": "x"}).status == 404
+    assert ledger.ask("POST", f"/entries/{'9' * 30}/reverse", {"time": AT}).status == 404
     assert ledger.get("/accounts")["accounts"][0]["code"] == "main"
 
 

@@ -76,11 +76,12 @@ def test_signin_does_not_tell_who_exists(server, ann):
       "tell whether it exists.")  # fmt: skip
 def test_lock(server, ann, bob):
     ghost = Person(server, "ghost@example.com", sign="")
+    # Each lock is looked at right away: a slow hash is a good one, and may take most of 2 seconds.
     for who in (ann, ghost):
         assert [who.sign("in", "wrong password").status for _ in range(5)] == [401] * 5
+        assert who.sign("in").status == 429
+        assert Person(server, who.email.upper(), sign="").sign("in").status == 429
     locked = time.monotonic()
-    assert ann.sign("in").status == ghost.sign("in").status == 429
-    assert Person(server, ann.email.upper(), sign="").sign("in").status == 429
     assert bob.sign("in").status == 200
     assert ann.ask("GET", "/api/me").status == 200  # a session that is open stays open
     time.sleep(max(0.0, locked + 2.3 - time.monotonic()))

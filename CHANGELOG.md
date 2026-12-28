@@ -4,7 +4,7 @@ Each release is a new version of the harness and adds one capability.
 
 ## 0.2.0 (unreleased): parallel, watchable, browser-tested
 
-Tested with simulated models and throwaway repos; not yet on a real project.
+Tested with simulated models, and with real ones on one small tool, one task at a time. Not yet on a large project, and not yet with several real tasks at once.
 
 New:
 
@@ -18,6 +18,7 @@ New:
 - `scout` shows how much the local model was used.
 - `adopt` takes your own fix as the result of a given-up task, if the checks pass.
 - `approve --budget` raises a run's spending cap.
+- `evals/`: three small designs with hidden tests, to compare this version with 0.1 and with plain Claude Code.
 - The report shows cost per role, failed checks, review findings, test cases and the hosts that were contacted.
 
 Fixed:
