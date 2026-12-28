@@ -113,7 +113,7 @@ def test_a_restart_during_the_recheck_does_not_bring_the_old_failure_back(make, 
     engine, agent = start_correction(make, "def f():\n    return 5\n")
     real = engine.gate.check
 
-    def check(t, label):
+    def check(t, label, changed=None):
         if "recheck" in label:
             raise KeyboardInterrupt
         return real(t, label)

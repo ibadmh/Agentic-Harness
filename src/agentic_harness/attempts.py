@@ -7,7 +7,6 @@ there. So a restart loses nothing that was already known.
 from __future__ import annotations
 
 import re
-from fnmatch import fnmatch
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
@@ -74,6 +73,7 @@ def attempt(e: Engine, task: Task, role: str, failure: str) -> str:
     label = f"{task.id}-{task.attempts + 1}-{role}"
     prompt = task_packet("build", e.cfg, e.run, e.repo, task, briefing(task, role, failure))
     answer = ask(e, role, prompt, BUILD_SCHEMA, label)
+    label = answer.label or label  # after a second approval it is a new one, for the checks too
     task.attempts += 1
     e.run.save()
     data = answer.data or {}
@@ -122,13 +122,13 @@ def check(e: Engine, task: Task, label: str) -> tuple[list[str], dict[str, Any]]
     if problem:
         return [], {"checks": ["setup"], "timed_out": False, "report": problem}
     changed = e.repo.stage()
-    verdict = e.gate.check(task, label)
+    verdict = e.gate.check(task, label, changed)
     e.repo.tidy()
     if verdict.passed:
         return changed, {}
     return changed, {
-        "checks": [f.name for f in verdict.failures],
-        "timed_out": any(f.out.timed_out for f in verdict.failures),
+        "checks": verdict.names(),
+        "timed_out": verdict.timed_out,
         "report": describe_failure(e, verdict.report()),
     }
 
@@ -138,7 +138,9 @@ def finish(e: Engine, task: Task, changed: list[str], summary: str, problem: str
     task.commit = e.repo.commit(f"{task.id}: {task.title}\n\n{summary}")
     task.status, task.blocked = DONE, ""
     outside = [f for f in changed if f not in task.files and f not in task.acceptance]
-    task.note = f"Also changed: {', '.join(outside)}" if outside else ""
+    # The note may already say that the tests were never seen to fail.
+    notes = [task.note, f"Also changed: {', '.join(outside)}" if outside else ""]
+    task.note = " ".join(n for n in notes if n)
     e.run.add_progress(f"{task.id} {task.title}: {' '.join(summary.split())}")
     e.run.save()
     e.run.event("done", id=task.id, attempts=task.attempts, commit=task.commit[:8])
@@ -235,11 +237,7 @@ def correct_tests(e: Engine, task: Task, failure: str) -> str:
     entry = last(task)
     complaint = entry.get("complaint", "")
     e.repo.discard()
-    finished = {p for t in e.run.state.tasks for p in t.acceptance}
-    older = {
-        p for p in e.repo.files() if p in finished or any(fnmatch(p, r) for r in e.cfg.protect)
-    }
-    in_dispute = named(complaint, older) | e.undone
+    in_dispute = named(complaint, testing.older_tests(e, task)) | e.undone
     if not task.borrowed:  # else a restart cut the correction off, and this is known
         task.borrowed_from = e.repo.head()
     task.borrowed = sorted(in_dispute - set(task.acceptance))
