@@ -7,9 +7,12 @@ Ollama is down or the model rambles, the work carries on without it.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import threading
 import time
 import urllib.request
+from collections.abc import Iterator
 from typing import Any, Protocol
 
 from .config import Config
@@ -19,6 +22,7 @@ from .sandbox import Look
 class Scout(Protocol):
     def shorten(self, log: str) -> str: ...
     def answer(self, question: str, look: Look) -> str: ...
+    def take(self) -> dict[str, Any] | None: ...
 
 
 class NoScout:
@@ -28,6 +32,11 @@ class NoScout:
     def answer(self, question: str, look: Look) -> str:
         return "There is no scout. Search yourself."
 
+    def take(self) -> dict[str, Any] | None:
+        return None
+
+
+NO_ANSWER = "The scout found no answer."
 
 ANSWER_SECONDS = 60  # a paid model is waiting, so stop looking around after this
 
@@ -99,6 +108,52 @@ class OllamaScout:
         self.role = cfg.roles["scout"]
         self.url = cfg.ollama_url + "/api/chat"
         self.num_ctx = cfg.ollama_num_ctx
+        self.mine = threading.local()  # sessions ask from their own threads, at the same time
+
+    def take(self) -> dict[str, Any] | None:
+        """What the model did for this thread since the last `take`, or None if nothing.
+
+        The time and tokens of every try add up, so a question that was asked again after a lost
+        connection is still one entry, with the outcome of its last try. See usage.py.
+        """
+        use: dict[str, Any] | None = getattr(self.mine, "use", None)
+        self.mine.use = None
+        return use
+
+    def _use(self) -> dict[str, Any]:
+        if getattr(self.mine, "use", None) is None:
+            self.mine.use = {
+                "model": self.role.model, "purpose": "", "answer": "", "seconds": 0.0,
+                "load_seconds": 0.0, "tokens_in": None, "tokens_out": None, "calls": 0,
+                "tools": {}, "outcome": "failed", "error": "",
+            }  # fmt: skip
+        use: dict[str, Any] = self.mine.use
+        return use
+
+    @contextlib.contextmanager
+    def _measured(self, purpose: str, **about: Any) -> Iterator[dict[str, Any]]:
+        use = self._use()
+        use.update(purpose=purpose, **about)
+        start = time.monotonic()
+        try:
+            yield use
+            use["outcome"], use["error"] = "ok" if use["answer"] else "empty", ""
+        except Exception as err:
+            # Waiting for the connection hides the timeout inside a URLError.
+            late = isinstance(getattr(err, "reason", err), TimeoutError)
+            use["outcome"], use["error"] = "timed_out" if late else "failed", repr(err)[:300]
+            raise
+        finally:
+            use["seconds"] = round(use["seconds"] + time.monotonic() - start, 1)
+
+    def _count(self, reply: dict[str, Any]) -> None:
+        """Add up what Ollama says about one call. It gives nanoseconds, and may leave any out."""
+        use = self._use()
+        for ours, theirs in (("tokens_in", "prompt_eval_count"), ("tokens_out", "eval_count")):
+            if isinstance(n := reply.get(theirs), int):
+                use[ours] = (use[ours] or 0) + n
+        if isinstance(n := reply.get("load_duration"), int):
+            use["load_seconds"] = round(use["load_seconds"] + n / 1e9, 1)
 
     def _chat(self, messages: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
         body = {
@@ -111,12 +166,20 @@ class OllamaScout:
         request = urllib.request.Request(
             self.url, json.dumps(body).encode(), {"Content-Type": "application/json"}
         )
+        self._use()["calls"] += 1
         with urllib.request.urlopen(request, timeout=self.role.timeout_minutes * 60) as r:
-            message = json.load(r)["message"]
+            reply = json.load(r)
+        self._count(reply)
+        message = reply["message"]
         assert isinstance(message, dict)
         return message
 
     def answer(self, question: str, look: Look) -> str:
+        with self._measured("question", question=question) as use:
+            use["answer"] = self._find(question, look, use["tools"])
+        return str(use["answer"]) or NO_ANSWER
+
+    def _find(self, question: str, look: Look, tools: dict[str, int]) -> str:
         messages: list[dict[str, Any]] = [
             {
                 "role": "user",
@@ -136,6 +199,7 @@ class OllamaScout:
             calls = reply.get("tool_calls") or []
             for call in calls:
                 f = call["function"]
+                tools[f["name"]] = tools.get(f["name"], 0) + 1
                 if (key := json.dumps(f, sort_keys=True)) in asked:
                     result = "You already have this result above. Answer, or look elsewhere."
                 else:
@@ -149,20 +213,22 @@ class OllamaScout:
             last = f"Stop looking. From what you found, answer this now: {question}"
             messages.append({"role": "user", "content": last})
             messages.append(self._chat(messages))
-        return str(messages[-1]["content"]).strip()[:4000] or "The scout found no answer."
+        return str(messages[-1]["content"]).strip()[:4000]
 
     def shorten(self, log: str) -> str:
-        reply = self._chat(
-            [
-                {
-                    "role": "user",
-                    "content": "List each distinct failure in this log: the file and line, and the "
-                    "error message copied exactly. At most 15 lines. Suggest no fixes.\n\n"
-                    + log[-24_000:],
-                }
-            ]
-        )
-        return str(reply["content"]).strip()[:3000]
+        with self._measured("summary", log_chars=len(log)) as use:
+            reply = self._chat(
+                [
+                    {
+                        "role": "user",
+                        "content": "List each distinct failure in this log: the file and line, and "
+                        "the error message copied exactly. At most 15 lines. Suggest no fixes.\n\n"
+                        + log[-24_000:],
+                    }
+                ]
+            )
+            use["answer"] = str(reply["content"]).strip()[:3000]
+        return str(use["answer"])
 
 
 def make_scout(cfg: Config) -> Scout:
