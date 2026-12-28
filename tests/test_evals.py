@@ -289,7 +289,7 @@ def test_build_and_score_with_claude(used, tmp_path, signed_in, local, monkeypat
     assert facts["stopped"] == ("finished" if used < 0.8 else "90% of the 5-hour window is used")
     if used > 0.8:
         return
-    monkeypatch.setattr(scoring, "hidden_tests", quick(scoring.hidden_tests, "library"))
+    monkeypatch.setattr(scoring, "hidden_tests", quick(scoring.hidden_tests))
     result = scoring.score(argparse.Namespace(folder=out, **NOTHING))
     assert result["hidden"]["passed"] >= 5 and result["hidden"]["failed"] == 0
     assert (result["sessions"], result["api_seconds"], result["tokens_cached"]) == (1, 6, 30)
@@ -300,7 +300,8 @@ def test_build_and_score_with_claude(used, tmp_path, signed_in, local, monkeypat
 NOTHING = {"branch": "", "name": None, "way": None, "run": None, "out": None, "image": "box"}
 
 
-def quick(command, group):
+def quick(command):
+    """Only the hidden tests of the library, which start no processes."""
     return lambda *args: command(*args) + " -k 'amounts or split or settle and not command'"
 
 
@@ -308,7 +309,7 @@ def quick(command, group):
 
 
 def test_score_any_branch_or_folder(tmp_path, local, monkeypatch):
-    monkeypatch.setattr(scoring, "hidden_tests", quick(scoring.hidden_tests, "library"))
+    monkeypatch.setattr(scoring, "hidden_tests", quick(scoring.hidden_tests))
     variant = next(v for n, v in VARIANTS if v["name"] == "ties-in-any-order")
     code = reference("tally", tmp_path / "code", variant)
     given = {**NOTHING, "name": "tally", "way": "by hand", "out": tmp_path / "result"}
@@ -334,6 +335,14 @@ def test_score_any_branch_or_folder(tmp_path, local, monkeypatch):
         scoring.score(argparse.Namespace(folder=code, **{**given, "out": code / "result"}))
     with pytest.raises(SystemExit, match="--name"):
         scoring.score(argparse.Namespace(folder=code, **NOTHING))
+
+
+def test_a_build_that_never_made_a_run_scores_nothing(tmp_path, local, monkeypatch):
+    monkeypatch.setattr(scoring, "hidden_tests", quick(scoring.hidden_tests))
+    run.prepare("tally", tmp_path / "repo")
+    (tmp_path / "build.json").write_text('{"name": "tally", "way": "v0.1", "seconds": 5}')
+    result = scoring.score(argparse.Namespace(folder=tmp_path, **NOTHING))
+    assert result["hidden"]["passed"] == 0 and result["hidden"]["failed"] >= 5
 
 
 def test_what_a_run_used(tmp_path):

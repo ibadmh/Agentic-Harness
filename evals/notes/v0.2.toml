@@ -1,4 +1,4 @@
 
 [app]
 start = "python -m notes --port 8000 --db $(mktemp -d)/notes.db"
-url = "http://127.0.0.1:8000/healthz"
+url = "http://127.0.0.1:8000"

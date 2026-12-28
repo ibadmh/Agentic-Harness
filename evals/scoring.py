@@ -178,9 +178,11 @@ def score(args: argparse.Namespace) -> dict:
     folder, facts = args.folder.expanduser().resolve(), {}
     if (folder / "build.json").is_file():
         facts = json.loads((folder / "build.json").read_text(encoding="utf-8"))
-        run = next((folder / "home" / "runs").glob("*/run.json"))
-        branch = args.branch or json.loads(run.read_text(encoding="utf-8"))["branch"]
-        code, used, out = folder / "repo", args.run or run.parent, args.out or folder
+        code, used, out = folder / "repo", args.run, args.out or folder
+        branch = args.branch or "main"  # what a build that failed before its first run leaves
+        if run := next((folder / "home" / "runs").glob("*/run.json"), None):
+            branch = args.branch or json.loads(run.read_text(encoding="utf-8"))["branch"]
+            used = used or run.parent
     else:
         if not (args.name and args.way and args.out):
             raise SystemExit("without a build.json, give --name, --way and --out as well")

@@ -12,11 +12,11 @@ name = "interest-rounded-daily"  # each day's interest is rounded, and small one
 file = "ledger/service.py"
 find = "    interest = round(total * Fraction(percent) / 100 / (366 if leap else 365))\n"
 replace = "    year = 366 if leap else 365\n    interest = sum(round(max(0, balance_on(days, d.isoformat())) * Fraction(percent) / 100 / year) for d in month)\n"
-fails = ["test_interest"]
+fails = ["test_interest_is_rounded_once"]
 
 [[variant]]
 name = "second-of-two"  # a local time that occurs twice means the later one
 file = "ledger/values.py"
 find = "moment.replace(tzinfo=zone)"
 replace = "moment.replace(tzinfo=zone, fold=1)"
-fails = ["test_clock_changes"]
+fails = ["test_a_time_that_occurs_twice"]
