@@ -4,13 +4,16 @@ import os
 from pathlib import Path
 
 import pytest
-from conftest import CONFIG, task
+from conftest import CONFIG, FakeAgent, LocalSandbox, task, write
 
 from agentic_harness import merge as merging
+from agentic_harness.config import parse
 from agentic_harness.engine import Engine
 from agentic_harness.merge import clean_up, merge
 from agentic_harness.repo import Repo, git
 from agentic_harness.sandbox import Output
+from agentic_harness.scout import NoScout
+from agentic_harness.standby import Standby
 from agentic_harness.state import DONE, Run, RunState, Task
 
 GOOD_A = "def f():\n    return 1\n"
@@ -149,6 +152,22 @@ def test_an_unmoved_parent_takes_the_childs_verdict_and_a_moved_one_does_not(par
     for title in ("a: Add a", "a: acceptance tests", "b: Add b", "b: acceptance tests"):
         assert title in log
     assert (e.run.dir / "progress.md").read_text() == "a Add a: did it\n\nb Add b: did it\n\n"
+
+
+def test_children_that_really_ran_are_joined_and_delivered(parent, source):
+    """End to end: two whole child runs, side by side from the same commit, then the branch."""
+    e = parent(task("a"), task("b"))
+    for ident, (run, repo) in {i: start(e, i) for i in "ab"}.items():
+        agent = FakeAgent(repo.work)
+        agent.then("tester", write(**{f"test_{ident}": test_for(ident)}))
+        agent.then("builder", write(**{ident: "x = 1\n"}))
+        sandbox = LocalSandbox(repo.work)
+        Engine(parse(CONFIG), run, repo, sandbox, agent, NoScout(), Standby(None)).execute()
+    assert join(e, "a").ok and join(e, "b").ok
+    assert len(e.gate.seen) == 1  # the first was checked by its child already
+    e.repo.deliver(source, "harness/r")
+    files = git("ls-tree", "--name-only", "harness/r", cwd=source).split()
+    assert {"a.py", "b.py", "test_a.py", "test_b.py"} <= set(files)
 
 
 @pytest.mark.parametrize("reason", ["not finished", "failing", "config", "ignored", "paths"])
