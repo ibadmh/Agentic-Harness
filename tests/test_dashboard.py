@@ -363,6 +363,7 @@ def test_alerts_local_model_and_sites(run: Run, tmp_path: Path) -> None:
     s = Runs(tmp_path).summary(run.dir.name)
     assert s["alerts"][0]["task"] == "menu" and s["alerts"][0]["key"].endswith("menu-1.json")
     assert (s["local"]["uses"], s["local"]["seconds"]) == (1, 4)
+    assert s["local"]["totals"]["all"]["count"] == 1
     assert s["web"][0] == {"host": "192.168.1.1", "count": 1, "refused": 1}
 
 
