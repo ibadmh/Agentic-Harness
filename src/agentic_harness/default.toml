@@ -69,7 +69,7 @@ pause_at_usage = 0.95   # wait for the reset at this share of the plan's 5-hour 
 outage_hours = 12.0     # how long to wait out network failures; usage limits are always waited out
 
 [sandbox]
-image = "agentic-harness-sandbox:0.1"
+image = "agentic-harness-sandbox:0.2"
 memory = "2g"
 cpus = 4.0
 pids = 512
