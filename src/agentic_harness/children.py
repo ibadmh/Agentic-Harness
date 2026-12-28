@@ -13,14 +13,13 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
-import fcntl
 import os
 import shutil
 import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import FrameType
@@ -79,6 +78,7 @@ class Children:
         self.budgets: dict[str, float] = {}
         self.plan_seen: dict[str, dict[str, float]] = {}
         self.crashes: dict[str, int] = {}
+        self.shown: dict[str, int] = {}  # how much of each child.log was printed here
         self.stopped: list[Finished] = []  # not yet returned by wait()
 
     def folder(self, task_id: str) -> Path:
@@ -181,6 +181,8 @@ class Children:
         return child
 
     def _launch(self, task_id: str) -> None:
+        log = self.folder(task_id) / "child.log"
+        self.shown[task_id] = log.stat().st_size if log.is_file() else 0
         p = self.procs[task_id] = spawn(self.folder(task_id))
         write_atomic(self.folder(task_id) / "child.pid", f"{p.pid} {started(p.pid)}")
 
@@ -221,6 +223,7 @@ class Children:
     def wait(self) -> list[Finished]:
         """Block until a child stops or a few seconds pass. Also brings spending up to date."""
         for task_id in self.procs:
+            self.show(task_id)
             if child := self._load(task_id):
                 self._count(task_id, child)
         end = time.monotonic() + WAIT_SECONDS
@@ -234,8 +237,19 @@ class Children:
         found, self.stopped = self.stopped, []
         return found
 
+    def show(self, task_id: str) -> None:
+        """Print what a child wrote since the last look, so that one console shows them all."""
+        with contextlib.suppress(OSError), (self.folder(task_id) / "child.log").open("rb") as f:
+            f.seek(self.shown.get(task_id, 0))
+            for line in f:
+                if not line.endswith(b"\n"):
+                    break  # still being written
+                self.shown[task_id] = self.shown.get(task_id, 0) + len(line)
+                print(f"{task_id} | {line.decode(errors='replace').rstrip()}", flush=True)
+
     def _ended(self, task_id: str, code: int) -> None:
         """Sort a child that has stopped: done, paused, short of money, or crashed."""
+        self.show(task_id)
         child = Run.load(self.folder(task_id))
         self._count(task_id, child)
         state = child.state
@@ -381,19 +395,6 @@ def alert(e: Engine, task: Task) -> None:
         alerts.stuck(e, task)
     except Exception as err:  # telling a person must never stop the run
         e.run.event("alert_failed", id=task.id, reason=repr(err)[:200])
-
-
-@contextlib.contextmanager
-def scout_lock(run_dir: Path) -> Iterator[None]:
-    """Held around each question to the local model, which answers one at a time.
-
-    A run shares it with its children. Take it around `e.scout.answer` and `e.scout.shorten` in
-    sessions.py, so that waiting does not use up the time the scout has for an answer.
-    """
-    top = run_dir.parent.parent if run_dir.parent.name == "children" else run_dir
-    with (top / "scout.lock").open("w") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)  # closing the file lets go of it
-        yield
 
 
 def main(folder: Path) -> int:

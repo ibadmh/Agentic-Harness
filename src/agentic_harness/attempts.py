@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from . import alerts, deps, testing
 from .context import shorten_log, task_packet
 from .repo import GitError
+from .scout import LOG_CHARS
 from .sessions import STR, Paused, ask, describe_failure, object_schema
 from .state import DONE, NEEDS_HUMAN, RUNNING, Task
 
@@ -86,6 +87,9 @@ def attempt(e: Engine, task: Task, role: str, failure: str) -> str:
     e.undone |= older
     changed, failed = check(e, task, label)
     if not failed:
+        if doubt := claim(data, "test_problem"):  # the reviewer and the person should know
+            told = f"The builder objected to a test that its work passes: {doubt[:500]}"
+            task.note = f"{task.note} {told}".strip()
         finish(e, task, changed, summary, answer.problem)
         return ""
     report = str(failed["report"])
@@ -132,7 +136,7 @@ def check(e: Engine, task: Task, label: str) -> tuple[list[str], dict[str, Any]]
     return changed, {
         "checks": verdict.names(),
         "timed_out": verdict.timed_out,
-        "report": describe_failure(e, verdict.report()),
+        "report": describe_failure(e, verdict.report(), verdict.report(limit=LOG_CHARS)),
     }
 
 

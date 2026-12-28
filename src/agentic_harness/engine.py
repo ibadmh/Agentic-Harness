@@ -46,6 +46,7 @@ class Engine:
         self.agent, self.scout, self.standby, self.sleep = agent, scout, standby, sleep
         self.gate = Gate(cfg, run, repo, sandbox)
         self.paid_credits = False
+        self.asking = ("", "")  # role and name of the latest session, for the scout's log
         self.undone: set[str] = set()  # older tests the current task's builder tried to change
         self.ignored: list[str] = []  # files that git ignored already when the task started
 

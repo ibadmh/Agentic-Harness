@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from . import deps
 from .config import ConfigError, parse
 from .repo import GitError, Repo
+from .scout import LOG_CHARS
 from .sessions import Paused, describe_failure
 from .state import DONE, Run, Task
 
@@ -82,7 +83,9 @@ def merge(e: Engine, task: Task, child: Path) -> Merged:
         if not problem:
             label = f"{task.id}-merge-{task.merge_tries + 1}"
             verdict = e.gate.check(task, label, repo.staged())
-            problem = "" if verdict.passed else describe_failure(e, verdict.report())
+            if not verdict.passed:
+                whole = verdict.report(limit=LOG_CHARS)
+                problem = describe_failure(e, verdict.report(), whole)
     if problem:
         put_parent_back(e)
         e.run.event("merge_failed", id=task.id, why="gate")
