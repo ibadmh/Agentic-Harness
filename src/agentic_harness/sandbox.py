@@ -1,12 +1,11 @@
 """Containers. Three kinds, each with only what it needs:
 
-    kind     network                credentials   used for
-    setup    package registries     none          installing dependencies
-    agent    Claude and registries  Claude only   a Claude Code session
-    check    none                   none          tests, types and lint
+    kind     used for
+    setup    installing dependencies
+    agent    a Claude Code session
+    check    tests, types and lint
 
-"Network" is never open. The container sits on an internal Docker network with no route out, and
-the only thing it can reach is a small proxy (docker/proxy.py) that allows a fixed list of hosts.
+What each can reach, and why none of them holds the Claude sign-in, is in network.py.
 """
 
 from __future__ import annotations
@@ -111,10 +110,13 @@ class DockerSandbox:
     def agent(
         self, args: list[str], prompt: str, log: Path, *, writable: bool, minutes: float
     ) -> Output:
-        return self._run(
+        out = self._run(
             args, log, kind="agent", minutes=minutes, prompt=prompt, writable=writable,
             questions=writable and self.on_question is not None,
         )  # fmt: skip
+        if out.code != 0:
+            self.network.check()  # it may have failed only because Claude was out of reach
+        return out
 
     def _run(
         self,
