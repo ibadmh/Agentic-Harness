@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+<title>Notes</title>
+</head>
+<body>
+<main>
+<h1>Notes</h1>
+<nav>
+<button id="new">New note</button>
+<a href="/settings">Settings</a>
+<button id="signout">Sign out</button>
+</nav>
+<p id="alert" role="alert"></p>
+<p id="status" role="status"></p>
+<form id="editor" novalidate hidden>
+<label>Title <input id="title"></label>
+<label>Body <textarea id="body"></textarea></label>
+<label>Tags <input id="tags"></label>
+<div class="row">
+<button>Save</button>
+<button type="button" id="delete">Delete</button>
+<button type="button" id="share">Share</button>
+<button type="button" id="unshare">Stop sharing</button>
+</div>
+<label id="linkbox">Share link <input id="link" readonly></label>
+</form>
+<label>Search <input id="search" type="search"></label>
+<button id="all" hidden>Show all</button>
+<ul id="list"></ul>
+<p id="none" hidden>No notes found</p>
+<div class="row" id="pager" hidden>
+<button id="previous">Previous</button>
+<span id="where"></span>
+<button id="next">Next</button>
+</div>
+</main>
+<script src="/static/common.js"></script>
+<script src="/static/notes.js"></script>
+</body>
+</html>
