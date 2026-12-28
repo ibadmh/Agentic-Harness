@@ -105,7 +105,7 @@ def test_a_correction_that_empties_the_test_is_sent_back(make):
     for _ in range(2):
         agent.then("builder", lambda w: (write(a=GOOD_A)(w), {"test_problem": "9 is wrong"})[1])
     agent.then("tester", write(test_a=EMPTY)).then("tester", write(test_a=TEST_A))
-    agent.then("builder", nothing).then("reviewer", nothing)
+    agent.then("reviewer", nothing)  # the kept work passes the corrected test
     engine.execute()
     assert "passed before the code was written" in agent.prompts[4][1]
     assert "9 is wrong" in agent.prompts[4][1]

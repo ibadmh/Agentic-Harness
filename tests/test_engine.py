@@ -85,12 +85,8 @@ def test_a_wrong_test_can_be_corrected_once(make):
         agent.then(
             "builder", lambda w: (write(a=GOOD_A)(w), {"test_problem": "9 contradicts the task"})[1]
         )
-    agent.then("tester", write(test_a=TEST_A))
-
-    def last(work):  # the builder's work is still there, next to the corrected test
-        assert (work / "a.py").read_text() == GOOD_A
-
-    agent.then("builder", last).then("reviewer", lambda w: None)
+    # The builder's work is still there and passes the corrected test, so nobody is asked again.
+    agent.then("tester", write(test_a=TEST_A)).then("reviewer", lambda w: None)
     engine.execute()
     assert engine.run.state.tasks[0].status == DONE
 
@@ -116,7 +112,7 @@ def start_dispute(make):
 def test_an_older_test_that_forbids_the_task_can_be_corrected(make):
     engine, agent = start_dispute(make)
     agent.then("tester", write(test_a=FIELDS_2, test_base="def test_base(): pass"))
-    agent.then("builder", lambda w: None).then("reviewer", lambda w: None)
+    agent.then("reviewer", lambda w: None)
     engine.execute()
     assert [t.status for t in engine.run.state.tasks] == [DONE, DONE]
     assert (engine.repo.work / "test_a.py").read_text() == FIELDS_2
@@ -129,8 +125,7 @@ def test_a_silent_edit_to_an_older_test_counts_as_a_dispute(make):
     agent.then("tester", write(test_b=TEST_2))
     for _ in range(2):
         agent.then("builder", write(a="F = {1, 2}\n", test_a=FIELDS_2))
-    agent.then("tester", write(test_a=FIELDS_2))
-    agent.then("builder", lambda w: None).then("reviewer", lambda w: None)
+    agent.then("tester", write(test_a=FIELDS_2)).then("reviewer", lambda w: None)
     engine.execute()
     assert [t.status for t in engine.run.state.tasks] == [DONE, DONE]
 
@@ -150,7 +145,7 @@ def test_a_task_that_names_an_older_test_may_change_it(make):
 
 def test_a_corrected_older_test_is_put_back_when_the_task_fails(make):
     engine, agent = start_dispute(make)
-    agent.then("tester", write(test_a=FIELDS_2))
+    agent.then("tester", write(test_a=FIELDS_1.replace("{1}", "{1, 2, 4}")))
     for role in ("builder", "builder", "escalation"):
         agent.then(role, write(a="F = {1, 3}\n"))
     agent.then("reviewer", lambda w: None)
