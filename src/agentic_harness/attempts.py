@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING, Any
 from . import alerts, deps, testing
 from .context import shorten_log, task_packet
 from .repo import GitError
-from .sessions import STR, ask, describe_failure, object_schema
+from .scout import LOG_CHARS
+from .sessions import STR, Paused, ask, describe_failure, object_schema
 from .state import DONE, NEEDS_HUMAN, RUNNING, Task
 
 if TYPE_CHECKING:
@@ -31,6 +32,9 @@ def do_task(e: Engine, task: Task) -> None:
     e.run.save()
     e.run.event("task", id=task.id, title=task.title)
 
+    # A task that was given up may have left packages that the committed files do not ask for.
+    if problem := deps.install(e.cfg, e.run, e.repo, e.sandbox):
+        raise Paused(problem)
     if not task.tests_ready:
         problem = testing.write_tests(e, task)
         if problem:
@@ -38,7 +42,7 @@ def do_task(e: Engine, task: Task) -> None:
     if last(task).get("role") == "escalation":  # stopped just before it was given up
         return give_up(e, task, str(last(task)["report"]))
 
-    e.undone = set()
+    e.undone, e.ignored = set(), e.repo.ignored()
     failure = resume(e, task)
     # `attempts` is saved, so a restart does not hand out a fresh set of retries.
     while task.status != DONE:
@@ -83,6 +87,9 @@ def attempt(e: Engine, task: Task, role: str, failure: str) -> str:
     e.undone |= older
     changed, failed = check(e, task, label)
     if not failed:
+        if doubt := claim(data, "test_problem"):  # the reviewer and the person should know
+            told = f"The builder objected to a test that its work passes: {doubt[:500]}"
+            task.note = f"{task.note} {told}".strip()
         finish(e, task, changed, summary, answer.problem)
         return ""
     report = str(failed["report"])
@@ -129,17 +136,21 @@ def check(e: Engine, task: Task, label: str) -> tuple[list[str], dict[str, Any]]
     return changed, {
         "checks": verdict.names(),
         "timed_out": verdict.timed_out,
-        "report": describe_failure(e, verdict.report()),
+        "report": describe_failure(e, verdict.report(), verdict.report(limit=LOG_CHARS)),
     }
 
 
 def finish(e: Engine, task: Task, changed: list[str], summary: str, problem: str) -> None:
     summary = summary or f"({problem}; checks passed)"
+    hidden = e.repo.ignored_new(e.ignored)
     task.commit = e.repo.commit(f"{task.id}: {task.title}\n\n{summary}")
     task.status, task.blocked = DONE, ""
     outside = [f for f in changed if f not in task.files and f not in task.acceptance]
     # The note may already say that the tests were never seen to fail.
     notes = [task.note, f"Also changed: {', '.join(outside)}" if outside else ""]
+    if hidden:
+        names = ", ".join(hidden[:5]) + (f" and {len(hidden) - 5} more" if hidden[5:] else "")
+        notes.append(f"Git ignores these new files, so they are not in the result: {names}")
     task.note = " ".join(n for n in notes if n)
     e.run.add_progress(f"{task.id} {task.title}: {' '.join(summary.split())}")
     e.run.save()

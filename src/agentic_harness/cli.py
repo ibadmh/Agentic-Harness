@@ -192,6 +192,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     report("git", works("git", "--version"), "install git")
     report("docker", works("docker", "info"), "start Docker, and add yourself to its group")
+    server = subprocess.run(
+        ["docker", "version", "--format", "{{.Server.Version}}"], capture_output=True, text=True
+    ).stdout if works("docker", "info") else "0"  # fmt: skip
+    new_enough = int((re.match(r"\d+", server) or ["0"])[0]) >= 28
+    report("Docker 28 or newer", new_enough, "update it; older ones cannot close off the host")
     built = works("docker", "image", "inspect", cfg.image)
     report("sandbox image", built, "agentic-harness build-image")
     secret = secrets()

@@ -8,7 +8,7 @@ A run is a folder:
     progress.md     one entry per finished task, read by later sessions
     events.jsonl    a log of everything that happened
     git/  work/     the repo: history and files are kept apart (see repo.py)
-    deps/           installed packages, kept between containers
+    packages/       installed packages, one folder per set of manifests (see deps.py)
     shared/         files the harness gives every session to read, such as the diff
     children/       one folder like this one per task that is built beside others
     packets/ logs/  exactly what each session was shown and what each check printed
@@ -110,6 +110,7 @@ class RunState:
     setup_hash: str = ""
     parent: str = ""  # the parent run's id, when this run is a child that builds one task
     budget_usd: float = 0.0  # replaces the setting when a person or the parent sets it
+    children_usd: dict[str, float] = field(default_factory=dict)  # part of spend_usd, by task
     plan_used: dict[str, float] = field(default_factory=dict)  # share of each usage window, 0 to 1
     reviewed_commit: str = ""  # the last commit a review has seen
     findings: list[Finding] = field(default_factory=list)

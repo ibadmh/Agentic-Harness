@@ -134,7 +134,7 @@ def report_text(run: Run) -> str:
         lines.append("")
     lines += case_list(s.tasks) + failed_attempts(s.tasks) + findings(run)
     lines += costs(run) + internet(run)
-    reviews = sorted(run.dir.glob("review-*.json"))
+    reviews = sorted(run.dir.glob("review-*.json"), key=lambda p: (len(p.name), p.name))
     if reviews:
         review = json.loads(reviews[-1].read_text())
         lines += ["## Last review", "", review["summary"], ""]

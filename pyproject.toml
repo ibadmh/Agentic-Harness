@@ -1,7 +1,7 @@
 [project]
 name = "agentic-harness"
-version = "0.1.0"
-description = "A small software engineering agent harness: plan, build one task at a time, and let code decide what passes."
+version = "0.2.0"
+description = "A small software engineering agent harness: plan, build one or several tasks at a time, and let code decide what passes."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
