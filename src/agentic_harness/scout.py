@@ -8,11 +8,17 @@ Ollama is down or the model rambles, the work carries on without it.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
+import os
+import socket
+import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, Protocol
 
 from .config import Config
@@ -39,6 +45,14 @@ class NoScout:
 NO_ANSWER = "The scout found no answer."
 
 ANSWER_SECONDS = 60  # a paid model is waiting, so stop looking around after this
+
+# How long to wait for other sessions' use of the model. The `scout` command itself gives up after
+# 110 seconds, so a question that starts later than this would be answered for nobody.
+PATIENCE = {"question": 40.0, "summary": 300.0}
+
+CONNECT_SECONDS = 5
+
+LOG_CHARS = 24_000  # the end of a log that fits into the model's context
 
 READ_LINES = 150
 
@@ -108,6 +122,8 @@ class OllamaScout:
         self.role = cfg.roles["scout"]
         self.url = cfg.ollama_url + "/api/chat"
         self.num_ctx = cfg.ollama_num_ctx
+        # One per machine, like Ollama: child runs are processes of their own.
+        self.lock = Path(tempfile.gettempdir()) / f"agentic-harness-scout-{os.getuid()}.lock"
         self.mine = threading.local()  # sessions ask from their own threads, at the same time
 
     def take(self) -> dict[str, Any] | None:
@@ -124,8 +140,8 @@ class OllamaScout:
         if getattr(self.mine, "use", None) is None:
             self.mine.use = {
                 "model": self.role.model, "purpose": "", "answer": "", "seconds": 0.0,
-                "load_seconds": 0.0, "tokens_in": None, "tokens_out": None, "calls": 0,
-                "tools": {}, "outcome": "failed", "error": "",
+                "waited": 0.0, "load_seconds": 0.0, "tokens_in": None, "tokens_out": None,
+                "calls": 0, "tools": {}, "outcome": "failed", "error": "",
             }  # fmt: skip
         use: dict[str, Any] = self.mine.use
         return use
@@ -134,9 +150,11 @@ class OllamaScout:
     def _measured(self, purpose: str, **about: Any) -> Iterator[dict[str, Any]]:
         use = self._use()
         use.update(purpose=purpose, **about)
-        start = time.monotonic()
+        asked, start = time.monotonic(), 0.0
         try:
-            yield use
+            with self._alone(PATIENCE[purpose]):
+                start = time.monotonic()
+                yield use
             use["outcome"], use["error"] = "ok" if use["answer"] else "empty", ""
         except Exception as err:
             # Waiting for the connection hides the timeout inside a URLError.
@@ -144,7 +162,27 @@ class OllamaScout:
             use["outcome"], use["error"] = "timed_out" if late else "failed", repr(err)[:300]
             raise
         finally:
-            use["seconds"] = round(use["seconds"] + time.monotonic() - start, 1)
+            began = start or time.monotonic()  # it may never have had its turn
+            use["waited"] = round(use["waited"] + began - asked, 1)
+            use["seconds"] = round(use["seconds"] + time.monotonic() - began, 1)
+
+    @contextlib.contextmanager
+    def _alone(self, patience: float) -> Iterator[None]:
+        """One use at a time. Two at once push each other out of Ollama's cache, or time out."""
+        fd = os.open(self.lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            end = time.monotonic() + patience
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > end:
+                        raise TimeoutError("the model is busy with other sessions") from None
+                    time.sleep(0.2)
+            yield
+        finally:
+            os.close(fd)
 
     def _count(self, reply: dict[str, Any]) -> None:
         """Add up what Ollama says about one call. It gives nanoseconds, and may leave any out."""
@@ -154,6 +192,17 @@ class OllamaScout:
                 use[ours] = (use[ours] or 0) + n
         if isinstance(n := reply.get("load_duration"), int):
             use["load_seconds"] = round(use["load_seconds"] + n / 1e9, 1)
+
+    def _reach(self) -> None:
+        """Notice in seconds that Ollama is stopped. WSL's mirrored network does not refuse a
+        connection to a closed port on Windows but lets it hang, for as long as an answer may take.
+        """
+        at = urllib.parse.urlsplit(self.url)
+        port = at.port or (443 if at.scheme == "https" else 80)
+        try:
+            socket.create_connection((at.hostname or "", port), timeout=CONNECT_SECONDS).close()
+        except OSError as err:
+            raise ConnectionError(f"Ollama is not reachable at {at.netloc}: {err}") from err
 
     def _chat(self, messages: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
         body = {
@@ -166,6 +215,7 @@ class OllamaScout:
         request = urllib.request.Request(
             self.url, json.dumps(body).encode(), {"Content-Type": "application/json"}
         )
+        self._reach()
         self._use()["calls"] += 1
         with urllib.request.urlopen(request, timeout=self.role.timeout_minutes * 60) as r:
             reply = json.load(r)
@@ -223,7 +273,7 @@ class OllamaScout:
                         "role": "user",
                         "content": "List each distinct failure in this log: the file and line, and "
                         "the error message copied exactly. At most 15 lines. Suggest no fixes.\n\n"
-                        + log[-24_000:],
+                        + log[-LOG_CHARS:],
                     }
                 ]
             )

@@ -6,9 +6,9 @@ nothing here says that they saved anything.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import statistics
-import threading
 import time
 from collections.abc import Iterable, Iterator
 from datetime import datetime
@@ -23,16 +23,15 @@ if TYPE_CHECKING:
 
 Entry = dict[str, Any]
 
-# What a line holds. None means that nobody counted, which is not the same as zero.
+# What a line holds. None means that nobody counted, which is not the same as zero. `waited` is the
+# time before its turn, while other sessions used the model, and is not part of `seconds`.
 BLANK: Entry = {
     "at": "", "model": "", "role": "", "task": "", "purpose": "question", "question": "",
-    "log_chars": 0, "answer": "", "seconds": 0.0, "load_seconds": None, "tokens_in": None,
-    "tokens_out": None, "calls": None, "tools": {}, "outcome": "ok", "error": "",
+    "log_chars": 0, "answer": "", "seconds": 0.0, "waited": 0.0, "load_seconds": None,
+    "tokens_in": None, "tokens_out": None, "calls": None, "tools": {}, "outcome": "ok", "error": "",
 }  # fmt: skip
 
 STOPPED = {"planned", "paused", "finished"}  # after these events a run waits for a person
-
-_writing = threading.Lock()
 
 
 # -- writing ---------------------------------------------------------------------------------
@@ -51,9 +50,10 @@ def note(e: Engine, role: str, session: str) -> None:
 def record(run: Run, entry: Entry) -> None:
     """Write one line to logs/scout.jsonl and one to the console. See BLANK for the fields."""
     entry = {**BLANK, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **entry}
-    with _writing, (run.dir / "logs" / "scout.jsonl").open("ab+") as f:
+    with (run.dir / "logs" / "scout.jsonl").open("ab+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)  # other sessions write here too; closing the file unlocks it
         torn = False
-        if f.tell():  # a power cut can leave half a line, which must not swallow this one
+        if f.seek(0, 2):  # a power cut can leave half a line, which must not swallow this one
             f.seek(-1, 2)
             torn = f.read(1) != b"\n"
         f.write(b"\n" * torn + json.dumps(entry).encode() + b"\n")
@@ -63,6 +63,8 @@ def record(run: Run, entry: Entry) -> None:
 def console_line(u: Entry) -> str:
     n = sum(u["tools"].values())
     parts = ["local model", _who(u), u["purpose"], _span(u["seconds"]), _tokens(u)]
+    if u["waited"] >= 1:
+        parts.append(f"after waiting {_span(u['waited'])}")
     if u["purpose"] == "question":
         parts.append(f"{n} look-up{'' if n == 1 else 's'}")
     parts.append(u["outcome"].replace("_", " ") + (f" ({_short(u['error'])})" * bool(u["error"])))
@@ -137,8 +139,8 @@ def show(folder: Path) -> int:
         print(f"\n{'By ' + title:<16}" + "".join(f"{h:>11}" for h in heads))
         for name, g in list(groups.items())[:15]:
             none = g["uncounted"] == g["count"]
-            cells = (g["count"], g["failures"], g["empty"],
-                     "-" if none else f"{g['tokens_in']:,}", "-" if none else f"{g['tokens_out']:,}",
+            tokens = ["-" if none else f"{g[k]:,}" for k in ("tokens_in", "tokens_out")]
+            cells = (g["count"], g["failures"], g["empty"], *tokens,
                      _span(g["seconds"]), _span(g["median"]), _span(g["longest"]))  # fmt: skip
             print(f"  {_clean(name) or 'not recorded':<14}" + "".join(f"{c:>11}" for c in cells))
         if len(groups) > 15:

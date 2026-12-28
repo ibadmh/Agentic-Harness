@@ -1,6 +1,9 @@
 """The local model's log: what is measured, what is written, and what the totals say."""
 
 import json
+import socket
+import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -8,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from conftest import task
 
+from agentic_harness import scout as scout_module
 from agentic_harness import usage
 from agentic_harness.config import parse
 from agentic_harness.scout import NO_ANSWER, NoScout, OllamaScout
@@ -43,11 +47,16 @@ def ollama():
     server.server_close()
 
 
-def scout_at(server, minutes=1.0):
-    url = f"http://127.0.0.1:{server.server_address[1]}"
-    return OllamaScout(
-        parse(f'[ollama]\nurl = "{url}"\n[roles.scout]\ntimeout_minutes = {minutes}\n')
-    )
+@pytest.fixture
+def scout_at(tmp_path):
+    def build(server, minutes=1.0):
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        cfg = parse(f'[ollama]\nurl = "{url}"\n[roles.scout]\ntimeout_minutes = {minutes}\n')
+        scout = OllamaScout(cfg)
+        scout.lock = tmp_path / "scout.lock"  # not the one that real runs on this machine use
+        return scout
+
+    return build
 
 
 def look(command):
@@ -65,7 +74,7 @@ def use(**fields):
 # -- measuring -------------------------------------------------------------------------------
 
 
-def test_a_question_adds_up_all_its_calls(make, ollama, capsys):
+def test_a_question_adds_up_all_its_calls(make, ollama, scout_at, capsys):
     replies = [{"message": LOOK_UP, **COUNTS}, {"message": {"content": "a.py:1"}, **COUNTS}]
     ollama.reply = lambda body: replies.pop(0)
     engine, _ = make(task("T07"), task("T07-1"))
@@ -78,7 +87,7 @@ def test_a_question_adds_up_all_its_calls(make, ollama, capsys):
         "model": "qwen3.5:9b", "role": "builder", "task": "T07-1", "purpose": "question",
         "question": "Where is LIMIT?", "log_chars": 0, "answer": "a.py:1", "load_seconds": 4.0,
         "tokens_in": 2000, "tokens_out": 100, "calls": 2, "tools": {"search": 1},
-        "outcome": "ok", "error": "",
+        "outcome": "ok", "error": "", "waited": 0.0,
     }  # fmt: skip
     shown = capsys.readouterr().out
     assert "local model  builder T07-1  question  0s  2,000 in / 100 out  1 look-up  ok" in shown
@@ -87,7 +96,7 @@ def test_a_question_adds_up_all_its_calls(make, ollama, capsys):
     assert len(log_of(engine.run)) == 1
 
 
-def test_a_log_summary_is_logged_too(make, ollama, capsys):
+def test_a_log_summary_is_logged_too(make, ollama, scout_at, capsys):
     ollama.reply = lambda body: {"message": {"content": "a.py:3 failed"}, **COUNTS}
     engine, _ = make(task("a"))
     engine.scout = scout_at(ollama)
@@ -99,7 +108,7 @@ def test_a_log_summary_is_logged_too(make, ollama, capsys):
     assert "log of 52,000 chars" in capsys.readouterr().out
 
 
-def test_a_reply_without_token_counts(make, ollama, capsys):
+def test_a_reply_without_token_counts(make, ollama, scout_at, capsys):
     ollama.reply = lambda body: {"message": {"content": "a.py:1"}, "eval_count": None}
     engine, _ = make(task("a"))
     engine.scout = scout_at(ollama)
@@ -111,32 +120,50 @@ def test_a_reply_without_token_counts(make, ollama, capsys):
     assert usage.totals(engine.run.dir)["all"]["uncounted"] == 1
 
 
-def test_an_empty_answer_is_not_a_good_one(ollama):
+def test_an_empty_answer_is_not_a_good_one(ollama, scout_at):
     ollama.reply = lambda body: {"message": {"content": " "}}
     scout = scout_at(ollama)
     assert scout.answer("Where?", look) == NO_ANSWER
     assert scout.take()["outcome"] == "empty"
 
 
-def test_ollama_is_stopped_and_comes_back(ollama):
+def test_ollama_is_stopped_and_comes_back(ollama, scout_at):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        closed = f"http://127.0.0.1:{s.getsockname()[1]}/api/chat"
     scout = scout_at(ollama)
-    url, scout.url = scout.url, "http://127.0.0.1:1/api/chat"
+    url, scout.url = scout.url, closed
     with pytest.raises(OSError):
         scout.shorten("log")
     scout.url = url
     ollama.reply = lambda body: {"message": {"content": "a.py:3"}, **COUNTS}
     scout.shorten("log")
     use = scout.take()  # one summary, although it took two tries
-    assert (use["outcome"], use["error"], use["calls"]) == ("ok", "", 2)
+    assert (use["outcome"], use["error"], use["calls"]) == ("ok", "", 1)
 
-    scout.url = "http://127.0.0.1:1/api/chat"
+    scout.url = closed
     with pytest.raises(OSError):
         scout.answer("Where?", look)
     use = scout.take()
     assert use["outcome"] == "failed" and "refused" in use["error"] and use["question"] == "Where?"
 
 
-def test_a_timeout_keeps_what_was_counted_before_it(ollama):
+def test_a_connection_that_hangs_means_that_ollama_is_stopped(ollama, scout_at, monkeypatch):
+    """Under WSL a closed port on Windows hangs, which cost the whole 5 minutes of an answer."""
+    limits = []
+
+    def hang(address, timeout=None, *_, **__):
+        limits.append(timeout)
+        raise TimeoutError("timed out")
+
+    scout = scout_at(ollama)
+    monkeypatch.setattr(socket, "create_connection", hang)
+    with pytest.raises(ConnectionError, match="not reachable"):
+        scout.answer("Where?", look)
+    assert limits == [5] and scout.take()["outcome"] == "failed"
+
+
+def test_a_timeout_keeps_what_was_counted_before_it(ollama, scout_at):
     replies = [{"message": LOOK_UP, **COUNTS}, 1.0]
     ollama.reply = lambda body: replies.pop(0)
     scout = scout_at(ollama, minutes=0.005)
@@ -146,12 +173,15 @@ def test_a_timeout_keeps_what_was_counted_before_it(ollama):
     assert use["outcome"] == "timed_out" and use["tokens_in"] == 1000 and use["seconds"] >= 0.3
 
 
-def test_two_sessions_ask_at_the_same_time(make, ollama):
-    both = threading.Barrier(2, timeout=10)
+def test_two_sessions_ask_at_the_same_time(make, ollama, scout_at):
+    now, most = [], []
 
     def reply(body):
-        both.wait()
-        n = 1 if "first" in body["messages"][0]["content"] else 2
+        now.append(1)
+        most.append(len(now))
+        time.sleep(0.3)
+        now.pop()
+        n = 1 if "alpha" in body["messages"][0]["content"] else 2
         return {"message": {"content": f"answer {n}"}, "prompt_eval_count": n, "eval_count": n}
 
     ollama.reply = reply
@@ -164,14 +194,34 @@ def test_two_sessions_ask_at_the_same_time(make, ollama):
 
     threads = [
         threading.Thread(target=session, args=a)
-        for a in (("first?", "T1-1-builder"), ("second?", "T2-1-builder"))
+        for a in (("alpha?", "T1-1-builder"), ("beta?", "T2-1-builder"))
     ]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
     found = {(x["task"], x["question"], x["answer"], x["tokens_in"]) for x in log_of(engine.run)}
-    assert found == {("T1", "first?", "answer 1", 1), ("T2", "second?", "answer 2", 2)}
+    assert found == {("T1", "alpha?", "answer 1", 1), ("T2", "beta?", "answer 2", 2)}
+    assert max(most) == 1 and max(x["waited"] for x in log_of(engine.run)) >= 0.2
+
+
+def test_a_question_does_not_wait_for_another_process_for_ever(ollama, scout_at, monkeypatch):
+    monkeypatch.setitem(scout_module.PATIENCE, "question", 0.3)
+    ollama.reply = lambda body: {"message": {"content": "a.py:1"}}
+    scout = scout_at(ollama)
+    hold = (
+        "import fcntl,sys; f=open(sys.argv[1],'w'); fcntl.flock(f,2); print(1,flush=True); input()"
+    )
+    command = [sys.executable, "-c", hold, str(scout.lock)]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as other:
+        assert other.stdout.readline() == b"1\n"
+        with pytest.raises(TimeoutError, match="busy"):
+            scout.answer("Where?", look)
+        use = scout.take()
+        assert (use["outcome"], use["calls"], use["seconds"]) == ("timed_out", 0, 0.0)
+        assert use["waited"] >= 0.3
+        other.kill()  # a killed process does not keep the model to itself
+    assert scout.answer("Where?", look) == "a.py:1"
 
 
 def test_no_local_model_leaves_no_line(make):
@@ -205,6 +255,21 @@ def test_a_half_written_line_costs_only_itself(make):
     assert usage.totals(engine.run.dir)["uses"] == 1
     usage.record(engine.run, use())
     assert usage.totals(engine.run.dir)["uses"] == 2
+
+
+def test_two_processes_write_whole_lines(make):
+    engine, _ = make(task("a"))
+    code = """
+import sys; from pathlib import Path; from types import SimpleNamespace; from agentic_harness import usage
+for n in range(40): usage.record(SimpleNamespace(dir=Path(sys.argv[1])), {"question": sys.argv[2] * 30_000})
+"""  # noqa: E501
+    some = [
+        subprocess.Popen([sys.executable, "-c", code, str(engine.run.dir), x], stdout=-3)
+        for x in "ab"
+    ]
+    assert [p.wait() for p in some] == [0, 0]
+    questions = [x["question"] for x in log_of(engine.run)]
+    assert sorted(questions) == ["a" * 30_000] * 40 + ["b" * 30_000] * 40
 
 
 # -- totals ----------------------------------------------------------------------------------
