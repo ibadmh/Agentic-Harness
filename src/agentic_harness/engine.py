@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
-from . import deps
+from . import alerts, deps
 from .attempts import do_task
 from .claude import Agent
 from .config import Config
@@ -53,6 +53,7 @@ class Engine:
         state.status, state.note = "approved", ""
         if not state.parent:
             forget_paid_credits(self)
+            alerts.send_waiting(self)
         cut = self.run.requeue_interrupted()
         if cut:
             self.run.event("recovered", tasks=",".join(cut))
