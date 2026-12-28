@@ -1,14 +1,12 @@
 """Containers. Three kinds, each with only what it needs:
 
-    kind     network                credentials   used for
-    setup    package registries     none          installing dependencies
-    agent    Claude and the web     Claude only   a Claude Code session
-    check    none                   none          tests, types and lint
+    kind     used for
+    setup    installing dependencies
+    agent    a Claude Code session
+    check    tests, types and lint
 
-No container has a route out of its own. A setup or agent container sits on an internal Docker
-network, where it can reach only a small proxy. The proxy decides what is let through: a fixed
-list of hosts, or any public site when the settings say so (see network.py). A check has nothing
-but its own localhost, where the project's app can run beside a browser.
+What each can reach, and why none of them holds the Claude sign-in, is in network.py. A
+check has nothing but its own localhost, where the project's app can run beside a browser.
 """
 
 from __future__ import annotations
@@ -149,10 +147,13 @@ class DockerSandbox:
     def agent(
         self, args: list[str], prompt: str, log: Path, *, writable: bool, minutes: float
     ) -> Output:
-        return self._run(
+        out = self._run(
             args, log, kind="agent", minutes=minutes, prompt=prompt, writable=writable,
             questions=writable and self.on_question is not None,
         )  # fmt: skip
+        if out.code != 0:
+            self.network.check()  # it may have failed only because Claude was out of reach
+        return out
 
     def _run(
         self,

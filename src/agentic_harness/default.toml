@@ -75,9 +75,9 @@ cpus = 4.0
 pids = 512
 label = "agentic-harness=1"
 internet = "allowlist"  # or "open": any public site, logged; never your home network
-# The only hosts a container can reach with "allowlist". Installing packages always uses this list.
+# The only hosts a container can reach with "allowlist". Claude does not have to be here: sessions
+# reach it through a gateway of their own. Installing packages always uses this list.
 allow_hosts = [
-  "api.anthropic.com",
   "registry.npmjs.org",
   "pypi.org",
   "files.pythonhosted.org",
