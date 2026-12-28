@@ -12,7 +12,8 @@ New:
 - `dashboard`: a live, view-only web page on this machine.
 - Test cases: a design must list them, every case belongs to a task, and its id must appear in the tests.
 - Browser tests in Chromium, for projects that fill in `[app]`.
-- `sandbox.internet = "open"` lets sessions read public websites, with every host logged. The default stays the allowlist.
+- Sessions can read public websites (`sandbox.internet = "open"`, the new default). Every host is logged, and private addresses are refused. `"allowlist"` brings the old behaviour back.
+- The Claude sign-in stays in a gateway outside the containers. Sessions see only a placeholder.
 - One Discord alert, with a diagnosis, when a task is given up. `set-webhook` sets it up.
 - `scout` shows how much the local model was used.
 - `adopt` takes your own fix as the result of a given-up task, if the checks pass.
@@ -21,6 +22,9 @@ New:
 
 Fixed:
 
+- A container could make the harness delete files outside its folder through a link, or start the git filters of the person who runs it through a `.gitattributes` file. Both are in 0.1.
+- A session cannot change the installed packages in `/deps` that check its work.
+- A container could reach services of the host through the address of its Docker network.
 - A stray `ANTHROPIC_API_KEY` in the shell no longer replaces a stored plan sign-in.
 - `approve` says that the cap must be raised, instead of letting the run pause again at once. It no longer drops the review's findings.
 - `sign-in` keeps the other lines of the credentials file.

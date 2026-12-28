@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from . import alerts, deps, testing
 from .context import shorten_log, task_packet
 from .repo import GitError
-from .sessions import STR, ask, describe_failure, object_schema
+from .sessions import STR, Paused, ask, describe_failure, object_schema
 from .state import DONE, NEEDS_HUMAN, RUNNING, Task
 
 if TYPE_CHECKING:
@@ -31,6 +31,9 @@ def do_task(e: Engine, task: Task) -> None:
     e.run.save()
     e.run.event("task", id=task.id, title=task.title)
 
+    # A task that was given up may have left packages that the committed files do not ask for.
+    if problem := deps.install(e.cfg, e.run, e.repo, e.sandbox):
+        raise Paused(problem)
     if not task.tests_ready:
         problem = testing.write_tests(e, task)
         if problem:

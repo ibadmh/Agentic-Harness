@@ -84,6 +84,33 @@ def test_a_half_finished_merge_is_undone_at_the_start(make):
     assert "half.py" not in engine.repo.files()
 
 
+def test_a_task_starts_with_the_packages_of_the_committed_files(make):
+    config = CONFIG.replace("[gate]", '[gate]\nsetup = ["true"]\nsetup_inputs = ["needs.txt"]', 1)
+    engine, agent = make(task("a"), task("b"), config=config + "\n[limits]\nretries = 0\n")
+    installed = []
+    setup = engine.sandbox.setup
+
+    def count(script, log):
+        path = engine.repo.work / "needs.txt"
+        installed.append(path.read_text() if path.exists() else "")
+        return setup(script, log)
+
+    engine.sandbox.setup = count
+
+    def wrong(work):
+        (work / "needs.txt").write_text("bad")
+
+    agent.then("tester", write(test_a=TEST_A)).then("builder", wrong).then("escalation", wrong)
+    seen = []
+    agent.then("tester", lambda work: (seen.extend(installed), write(test_b=TEST_A)(work))[1])
+    agent.then("builder", write(a=GOOD_A)).then("reviewer", nothing)
+    engine.execute()
+    assert engine.run.state.tasks[0].status == NEEDS_HUMAN
+    assert engine.run.state.tasks[1].status == DONE
+    digest = engine.run.state.setup_hash
+    assert (engine.run.dir / "packages" / digest).is_dir() and seen[0] == "" and "bad" in seen
+
+
 def test_two_checks_cannot_share_a_name():
     with pytest.raises(ConfigError, match="more than one check is named x"):
         parse('[gate]\nchecks = [{name = "x", run = "a"}, {name = "x", run = "b"}]')
