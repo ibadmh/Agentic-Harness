@@ -3,6 +3,7 @@
 from urllib.parse import urlencode
 
 import pytest
+
 from checks import Server, all_at_once, says
 
 HEADER = "ref,account,time,amount,currency,description"
@@ -185,7 +186,11 @@ def test_every_wrong_row_is_named(ledger):
     ]  # fmt: skip
     assert ledger.wrong(*rows) == [*range(4, 19), 20]
     assert ledger.entries() == [] and ledger.add(rows[0], rows[-2]) == (2, 0)
-    for header in ("", "ref,account,time,amount,currency", HEADER.replace("ref,account", "account,ref")):
+    for header in (
+        "",
+        "ref,account,time,amount,currency",
+        HEADER.replace("ref,account", "account,ref"),
+    ):
         assert ledger.wrong(rows[-2], header=header) == []
     refused = [ledger.send(source=s).status for s in ("reversal", "x", "A B", "")]
     assert refused == [400] * 4 and ledger.ask("POST", "/imports", HEADER).status == 400
@@ -196,7 +201,12 @@ def test_every_wrong_row_is_named(ledger):
 def test_rounding(ledger):
     ledger.account("yen", "JPY")
     ledger.account("dinar", "KWD")
-    for pair, rate in (("USDEUR", "0.1"), ("USDJPY", "0.5"), ("USDKWD", "0.30625"), ("JPYKWD", "0.0025")):
+    for pair, rate in (
+        ("USDEUR", "0.1"),
+        ("USDJPY", "0.5"),
+        ("USDKWD", "0.30625"),
+        ("JPYKWD", "0.0025"),
+    ):
         ledger.rate("2026-01-01", pair, rate)
     rows = [("main", "1.25"), ("main", "1.35"), ("main", "-1.25"), ("main", "-1.35"), ("main", "1.26"),
             ("yen", "5"), ("yen", "7"), ("yen", "-5"), ("dinar", "0.02")]  # fmt: skip
@@ -257,7 +267,11 @@ def test_entries(ledger):
         "description": "Tea", "reverses": None,
     }  # fmt: skip
     assert ledger.amounts("tokyo", to="2026-03-01") == ["-20"]
-    assert ledger.amounts("tokyo", **{"from": "2026-03-02", "to": "2026-03-02"}) == ["7", "8", "500"]
+    assert ledger.amounts("tokyo", **{"from": "2026-03-02", "to": "2026-03-02"}) == [
+        "7",
+        "8",
+        "500",
+    ]
     assert ledger.ask("GET", "/accounts/tokyo/entries?from=yesterday").status == 400
 
 

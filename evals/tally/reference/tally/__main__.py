@@ -6,8 +6,16 @@ from datetime import date
 from pathlib import Path
 
 from . import table
-from .money import TallyError, format_amount, format_people
-from .money import parse_amount, parse_date, parse_name, parse_note, parse_people
+from .money import (
+    TallyError,
+    format_amount,
+    format_people,
+    parse_amount,
+    parse_date,
+    parse_name,
+    parse_note,
+    parse_people,
+)
 from .shares import balances, settle
 from .store import append, changing, load, ordered
 

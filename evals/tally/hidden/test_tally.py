@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 import pytest
+
 from checks import PROJECT, all_at_once, says
 
 sys.path.insert(0, str(PROJECT))
@@ -117,7 +118,7 @@ def test_library_refuses():
       "`(from, to, cents)` tuples, by the rules of the `settle` command. It does not change the "
       "dictionary it is given.", "When two people owe the same or are owed the same, the one "
       "whose name comes first in the order of Unicode code points is taken.")  # fmt: skip
-def test_settle():
+def test_settle_function():
     from tally import settle
 
     given = {"d": -500, "C": -500, "b": 700, "a": 200, "z": 100, "zero": 0}
@@ -138,7 +139,10 @@ def test_settle():
 def test_add_and_list(tally):
     assert tally.add(" Ana ", "12.5", "Cy, Ana:1 ,Ben:2") == ["added 1"]
     assert tally.add("Ben", "8", "Ana", "--note", "  Taxi - home ") == ["added 2"]
-    want = ["1 2026-03-01 Ana 12.50 for Cy,Ana,Ben:2", "2 2026-03-01 Ben 8.00 for Ana - Taxi - home"]
+    want = [
+        "1 2026-03-01 Ana 12.50 for Cy,Ana,Ben:2",
+        "2 2026-03-01 Ben 8.00 for Ana - Taxi - home",
+    ]
     assert tally.ok("list") == want
 
 
@@ -242,14 +246,18 @@ def test_damaged_file(tally):
 
 @says("file", "When several commands change the same file at the same time, no change is lost.")
 def test_changes_at_the_same_time(tally):
-    tally.add("Ana", "1", "Ben")
-    rows = tally.folder / "in.csv"
-    rows.write_text("date,payer,amount,for,note\n" + "2026-03-01,Cy,1.00,Dan,\n" * 5)
+    # Reading and writing a large file takes long enough for the commands to meet in the middle.
+    header, row = "date,payer,amount,for,note\n", "2026-03-01,Cy,1.00,Dan,\n"
+    large, small = tally.folder / "large.csv", tally.folder / "small.csv"
+    large.write_text(header + row * 5000)
+    small.write_text(header + row * 5)
+    tally.ok("import", "--csv", str(large))
     jobs = [lambda: tally.add("Ana", "1", "Ben")] * 12
-    jobs += [lambda: tally.ok("import", "--csv", str(rows))] * 2
+    jobs += [lambda: tally.ok("import", "--csv", str(small))] * 2
     jobs += [lambda: tally.ok("remove", "1")]
     all_at_once(jobs)
-    assert [line.split()[0] for line in tally.ok("list")] == [str(n) for n in range(2, 24)]
+    numbers = [line.split()[0] for line in tally.ok("list")]
+    assert numbers == [str(n) for n in range(2, 5023)]
 
 
 # -- balances and payments -----------------------------------------------------------------------

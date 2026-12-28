@@ -131,9 +131,7 @@ def add_row(db, source: str, row: list[str]) -> bool:
     original = values.read_amount(amount, values.currency(cur))
     if not original:
         raise Wrong("an amount cannot be zero")
-    old = db.execute(
-        "SELECT * FROM entries WHERE source = ? AND ref = ?", (source, ref)
-    ).fetchone()
+    old = db.execute("SELECT * FROM entries WHERE source = ? AND ref = ?", (source, ref)).fetchone()
     if old:
         names = ("account", "time", "original", "original_currency", "description")
         if [old[n] for n in names] != [code, show_time(moment), original, cur, description]:

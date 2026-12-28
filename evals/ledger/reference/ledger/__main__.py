@@ -56,10 +56,10 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         length = self.headers.get("Content-Length") or "0"
         body = self.rfile.read(int(length)) if re.fullmatch(r"[0-9]{1,8}", length) else b""
-        for pattern, methods in ROUTES:
-            if match := re.fullmatch(pattern, url.path):
-                break
-        else:
+        match, methods = next(
+            ((m, methods) for p, methods in ROUTES if (m := re.fullmatch(p, url.path))), (None, {})
+        )
+        if not match:
             raise Wrong("there is nothing here", 404)
         action = methods.get(self.command)
         if not action:

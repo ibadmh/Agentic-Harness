@@ -19,4 +19,4 @@ name = "ties-in-any-order"  # equal debts are settled in the order of the dictio
 file = "tally/shares.py"
 find = "debtor = min(left, key=lambda name: (left[name], name))"
 replace = "debtor = min(left, key=lambda name: left[name])"
-fails = ["test_settle"]
+fails = ["test_settle_function"]

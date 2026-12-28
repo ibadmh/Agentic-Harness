@@ -69,12 +69,16 @@ def read_date(value: str) -> date:
 def read_month(value: str) -> list[date]:
     """All days of the month."""
     first = read_date(f"{value}-01")
-    days = [first + timedelta(n) for n in range(31) if first.toordinal() + n <= date.max.toordinal()]
+    days = [
+        first + timedelta(n) for n in range(31) if first.toordinal() + n <= date.max.toordinal()
+    ]
     return [d for d in days if d.month == first.month]
 
 
 def read_time(value: str, zone: ZoneInfo) -> datetime:
-    form = r"([0-9]{4}-[0-9]{2}-[0-9]{2}T(?!24)[0-9]{2}:[0-9]{2}:[0-9]{2})(Z|[+-][0-9]{2}:[0-9]{2})?"
+    form = (
+        r"([0-9]{4}-[0-9]{2}-[0-9]{2}T(?!24)[0-9]{2}:[0-9]{2}:[0-9]{2})(Z|[+-][0-9]{2}:[0-9]{2})?"
+    )
     match = re.fullmatch(form, value)
     try:
         if not match:

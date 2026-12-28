@@ -65,9 +65,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.command not in methods:
             raise Problem(405, f"{self.command} does not work here")
         origin = self.headers.get("Origin")
-        if self.command != "GET" and origin is not None:
-            if urlsplit(origin).netloc.lower() != self.headers.get("Host", "").lower():
-                raise Problem(403, "this request comes from another site")
+        foreign = urlsplit(origin or "").netloc.lower() != self.headers.get("Host", "").lower()
+        if self.command != "GET" and origin is not None and foreign:
+            raise Problem(403, "this request comes from another site")
         raw = self.read(5_000_000 if path == "/api/import" else 100_000)
         action = methods[self.command]
         if action is None:

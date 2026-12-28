@@ -5,8 +5,9 @@ import os
 import re
 
 import pytest
-from checks import Server, says
 from people import PASSWORD, Person
+
+from checks import Server, says
 
 SHIPPED = os.environ.get("PLAYWRIGHT_MCP_EXECUTABLE_PATH", "")
 
@@ -159,7 +160,10 @@ def test_write_change_and_delete(visit, ann):
     expect(button(page, "Buy <b>bread</b>")).to_have_count(0)
     found = ann.find()
     assert found["total"] == 1, "saving twice must not make two notes"
-    assert (found["notes"][0]["body"], found["notes"][0]["tags"]) == ("two\nlines", ["home", "shop"])
+    assert (found["notes"][0]["body"], found["notes"][0]["tags"]) == (
+        "two\nlines",
+        ["home", "shop"],
+    )
     page.once("dialog", lambda d: d.dismiss())
     button(page, "Delete").click()
     page.wait_for_timeout(300)
@@ -279,7 +283,9 @@ def test_settings_page(visit, ann):
     page.get_by_role("link", name="Notes", exact=True).click()
     expect(page.get_by_role("heading", name="Notes", exact=True)).to_be_visible()
     expect(root).to_have_attribute("data-theme", "dark")
-    paint = "() => { const s = getComputedStyle(document.body); return [s.backgroundColor, s.color] }"
+    paint = (
+        "() => { const s = getComputedStyle(document.body); return [s.backgroundColor, s.color] }"
+    )
     back, text = [sum(map(float, re.findall(r"[\d.]+", c)[:3])) for c in page.evaluate(paint)]
     assert back < 250 and text > 450, (back, text)
     page.goto("/settings")

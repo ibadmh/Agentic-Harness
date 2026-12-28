@@ -6,8 +6,9 @@ import socket
 import time
 
 import pytest
-from checks import Server, all_at_once, says
 from people import PASSWORD, Person
+
+from checks import Server, all_at_once, says
 
 TIME = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z"
 
@@ -288,7 +289,11 @@ def test_share_links(server, ann):
     assert ann.ask("GET", path).data == {**note, "shared": True}
     page = server.ask("GET", first)
     assert page.status == 200 and all(x in page.text for x in ("Party", "At eight", "fun"))
-    names = {"X-Robots-Tag": "noindex", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}
+    names = {
+        "X-Robots-Tag": "noindex",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "no-store",
+    }
     assert {k: page.headers[k] for k in names} == names
     ann.ask("PUT", path, {"version": 1, "body": "At nine"})
     now = server.ask("GET", first).text
@@ -305,7 +310,7 @@ def test_share_links(server, ann):
 @says("sharing", "Everything from the note is shown as plain text, so markup in a title, a body or a "
       "tag is never interpreted.")  # fmt: skip
 def test_shared_markup(server, ann):
-    bad = '<script>alert(1)</script></title></textarea><img src=x onerror=alert(2)> "\' &amp;'
+    bad = "<script>alert(1)</script></title></textarea><img src=x onerror=alert(2)> \"' &amp;"
     page = server.ask("GET", ann.share(ann.note(bad, body="line one\n" + bad))).text
     assert "<script>alert" not in page and "<img src=x" not in page
     assert html.unescape(page).count(bad) >= 2
@@ -339,7 +344,11 @@ def test_export_and_import(ann, bob):
     header = 'attachment; filename="notes-export.json"'
     assert out.status == 200 and out.headers["Content-Disposition"] == header
     assert set(out.data) == {"exported", "notes"} and re.fullmatch(TIME, out.data["exported"])
-    assert [n["title"] for n in out.data["notes"]] == ["n0", "changed", *(f"n{i}" for i in range(2, 8))]
+    assert [n["title"] for n in out.data["notes"]] == [
+        "n0",
+        "changed",
+        *(f"n{i}" for i in range(2, 8)),
+    ]
     names = {"title", "body", "tags", "created", "updated"}
     assert all(set(n) == names for n in out.data["notes"])
     into = bob.ask("POST", "/api/import", out.body)
@@ -402,7 +411,10 @@ def test_order_of_checks(server, ann):
         (nobody, "GET", "/api/notes/1", None, {}, 401), (nobody, "GET", "/api/export", None, {}, 401),
         (ann, "PUT", "/api/notes/999999", b"{", {}, 404), (ann, "POST", "/api/notes", b"{", {}, 400),
     ]  # fmt: skip
-    got = [who.ask(method, path, body, **headers).status for who, method, path, body, headers, _ in calls]
+    got = [
+        who.ask(method, path, body, **headers).status
+        for who, method, path, body, headers, _ in calls
+    ]
     assert got == [c[-1] for c in calls]
     assert isinstance(nobody.ask("GET", "/api/nothing").data["error"], str)
     assert server.ask("GET", "/healthz").data == {"ok": True}
