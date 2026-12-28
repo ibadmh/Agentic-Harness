@@ -41,11 +41,15 @@ def rules(repo: Repo) -> str:
     return ""
 
 
-def commands(cfg: Config, task: Task) -> str:
+def commands(cfg: Config, run: Run, task: Task) -> str:
     from .gate import acceptance_commands
 
-    lines = [*acceptance_commands(cfg, task), *(c.run for c in cfg.checks)]
-    return "\n".join(f"  - `{line}`" for line in lines)
+    lines = [f"  - `{command}`" for command in acceptance_commands(cfg, task)]
+    for c in cfg.checks:
+        off = c.name in (run.state.baseline_failing or [])
+        why = " (failed before this work began; it does not count, so do not repair it)"
+        lines.append(f"  - `{c.run}`" + why * off)
+    return "\n".join(lines)
 
 
 def network(cfg: Config) -> str:
@@ -93,7 +97,7 @@ def task_packet(
     instructions = template(
         kind,
         acceptance=", ".join(task.acceptance),
-        commands=commands(cfg, task),
+        commands=commands(cfg, run, task),
         network=network(cfg),
         scout=template("scout") + "\n" if has_scout else "",
     )

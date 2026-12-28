@@ -113,6 +113,30 @@ def test_a_long_failure_is_summed_up_by_the_local_model_and_logged(make, capsys)
     assert "local model  builder a  summary  3s  900 in / 20 out" in capsys.readouterr().out
 
 
+def test_an_objection_is_kept_when_the_checks_pass(make):
+    engine, agent = make(task("a"))
+
+    def build(work):
+        write(a=GOOD_A)(work)
+        return {"test_problem": "The test wants 1, the task says 2."}
+
+    agent.then("tester", write(test_a=TEST_A)).then("builder", build).then("reviewer", nothing)
+    engine.execute()
+    assert "the task says 2" in engine.run.state.tasks[0].note
+    assert "the task says 2" in agent.prompts[-1][1]
+
+
+def test_a_builder_is_told_which_checks_do_not_count(make):
+    config = CONFIG.replace(
+        "[[gate.acceptance]]", '[[gate.checks]]\nname = "old"\nrun = "false"\n[[gate.acceptance]]'
+    )
+    engine, agent = make(task("a"), config=config)
+    agent.then("tester", write(test_a=TEST_A)).then("builder", write(a=GOOD_A))
+    agent.then("reviewer", nothing)
+    engine.execute()
+    assert "- `false` (failed before this work began" in agent.prompts[1][1]
+
+
 def test_files_that_git_ignores_are_reported(make):
     def build(work):
         write(a=GOOD_A)(work)

@@ -87,6 +87,9 @@ def attempt(e: Engine, task: Task, role: str, failure: str) -> str:
     e.undone |= older
     changed, failed = check(e, task, label)
     if not failed:
+        if doubt := claim(data, "test_problem"):  # the reviewer and the person should know
+            told = f"The builder objected to a test that its work passes: {doubt[:500]}"
+            task.note = f"{task.note} {told}".strip()
         finish(e, task, changed, summary, answer.problem)
         return ""
     report = str(failed["report"])
