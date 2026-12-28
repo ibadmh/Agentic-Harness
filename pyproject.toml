@@ -23,7 +23,10 @@ packages = ["src/agentic_harness"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-markers = ["docker: needs a running Docker daemon"]
+markers = [
+  "docker: needs a running Docker daemon",
+  "slow: the whole evaluation set; runs only with EVALS=1",
+]
 
 [tool.ruff]
 line-length = 100

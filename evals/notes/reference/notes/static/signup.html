@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+<title>Create account</title>
+</head>
+<body>
+<main>
+<h1>Create account</h1>
+<form id="form" novalidate>
+<label>Email <input id="email" type="email" autocomplete="username"></label>
+<label>Password <input id="password" type="password" autocomplete="new-password"></label>
+<button>Create account</button>
+</form>
+<p id="alert" role="alert"></p>
+<p id="status" role="status"></p>
+<a href="/signin">Sign in</a>
+</main>
+<script src="/static/common.js"></script>
+<script src="/static/account.js"></script>
+</body>
+</html>

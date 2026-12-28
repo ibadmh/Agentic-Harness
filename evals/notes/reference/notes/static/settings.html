@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+<title>Settings</title>
+</head>
+<body>
+<main>
+<h1>Settings</h1>
+<nav><a href="/">Notes</a> <a href="/api/export">Export notes</a></nav>
+<form id="form" novalidate>
+<label>Notes per page <input id="page_size" type="number"></label>
+<label>Theme <select id="theme">
+<option value="light">Light</option>
+<option value="dark">Dark</option>
+<option value="system">System</option>
+</select></label>
+<label><input id="show_email" type="checkbox"> Show my email on shared notes</label>
+<button>Save settings</button>
+</form>
+<p id="alert" role="alert"></p>
+<p id="status" role="status"></p>
+</main>
+<script src="/static/common.js"></script>
+<script src="/static/settings.js"></script>
+</body>
+</html>
