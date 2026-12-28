@@ -1,0 +1,22 @@
+# Each variant is the reference with one mistake, and `fails` are the only hidden tests that see it.
+
+[[variant]]
+name = "half-up"  # an exact half is rounded up, not to the even neighbour
+file = "ledger/values.py"
+find = "    return round(Fraction(units) * Fraction(rate) * Fraction(10) ** (DECIMALS[to] - DECIMALS[cur]))\n"
+replace = "    exact = Fraction(units) * Fraction(rate) * Fraction(10) ** (DECIMALS[to] - DECIMALS[cur])\n    return (exact + Fraction(1, 2)).__floor__()\n"
+fails = ["test_rounding", "test_totals"]
+
+[[variant]]
+name = "interest-rounded-daily"  # each day's interest is rounded, and small ones vanish
+file = "ledger/service.py"
+find = "    interest = round(total * Fraction(percent) / 100 / (366 if leap else 365))\n"
+replace = "    year = 366 if leap else 365\n    interest = sum(round(max(0, balance_on(days, d.isoformat())) * Fraction(percent) / 100 / year) for d in month)\n"
+fails = ["test_interest"]
+
+[[variant]]
+name = "second-of-two"  # a local time that occurs twice means the later one
+file = "ledger/values.py"
+find = "moment.replace(tzinfo=zone)"
+replace = "moment.replace(tzinfo=zone, fold=1)"
+fails = ["test_clock_changes"]
