@@ -329,6 +329,8 @@ def test_session_ended_elsewhere(visit, ann, server):
     ann.note("Mine")
     page = visit("/", ann)
     expect(button(page, "Mine")).to_be_visible()
+    button(page, "New note").click()
+    field(page, "Title").fill("Too late")
     ann.ask("POST", "/api/signout")
-    button(page, "Mine").click()
+    button(page, "Save").click()  # opening a note need not ask the server, but saving has to
     expect(page).to_have_url(server.url + "/signin")

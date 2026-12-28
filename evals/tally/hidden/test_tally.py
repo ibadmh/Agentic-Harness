@@ -137,7 +137,7 @@ def test_settle_function():
       "given, and a weight of 1 is left out.", "An expense with a note has ` - ` and the note at "
       "the end of its line, such as `4 2026-03-02 Ben 8.00 for Ana - Taxi home`.")  # fmt: skip
 def test_add_and_list(tally):
-    assert tally.add(" Ana ", "12.5", "Cy, Ana:1 ,Ben:2") == ["added 1"]
+    assert tally.add(" Ana ", "12.5", "Cy, Ana :1,Ben:2") == ["added 1"]
     assert tally.add("Ben", "8", "Ana", "--note", "  Taxi - home ") == ["added 2"]
     want = [
         "1 2026-03-01 Ana 12.50 for Cy,Ana,Ben:2",
