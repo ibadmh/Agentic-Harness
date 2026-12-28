@@ -300,9 +300,21 @@ def whole_entry(f: BinaryIO, at: int, part: int) -> Entry:
     return next((e for e in entries(at, event, whole=True) if e.get("part") == part), {})
 
 
+def _act(part: Any) -> str:
+    """What a message does, in one line."""
+    part = table(part)
+    if part.get("type") == "text":
+        return " ".join(str(part.get("text")).split())[:200]
+    if part.get("type") != "tool_use":
+        return ""
+    given = table(part.get("input"))
+    first = given.get("command") or given.get("file_path") or next(iter(given.values()), "")
+    return f"{part.get('name')} {' '.join(str(first).split())}"[:200]
+
+
 def vitals(f: BinaryIO) -> Entry:
-    """How full the context is now, from the end of the transcript."""
-    end, size, model, ended = size_of(f), size_of(f), "", False
+    """How full the context is now and what the last message did, from the transcript's end."""
+    end, size, model, ended, act = size_of(f), size_of(f), "", False, ""
     while size - end < LONGEST and end > 0:
         start, _, data = lines_before(f, end)
         for raw in reversed(data.splitlines()):
@@ -310,13 +322,15 @@ def vitals(f: BinaryIO) -> Entry:
                 continue
             event = parse(raw)
             ended = ended or event.get("type") == "result"
-            model = model or str(table(event.get("message")).get("model") or "")
+            message = table(event.get("message"))
+            model = model or str(message.get("model") or "")
+            act = act or next(filter(None, map(_act, items(message.get("content")))), "")
             tokens = in_context(event)
             if event.get("subtype") == "compact_boundary":
                 tokens = int(number(table(event.get("compact_metadata")).get("post_tokens")))
             if tokens:
-                return {"tokens": tokens, "model": model, "ended": ended}
+                return {"tokens": tokens, "model": model, "ended": ended, "act": act}
         if start >= end:
             break
         end = start
-    return {"tokens": 0, "model": model, "ended": ended}
+    return {"tokens": 0, "model": model, "ended": ended, "act": act}
