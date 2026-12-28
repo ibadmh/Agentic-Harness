@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -174,13 +175,24 @@ def when(text: Any) -> float:
     """Seconds since 1970, or 0. Safari cannot read the times in events.jsonl."""
     try:
         return datetime.fromisoformat(str(text)).timestamp()
-    except ValueError:
+    except (ValueError, OverflowError, OSError):
         return 0
 
 
+def _whole(digits: str) -> int | None:
+    return int(digits) if len(digits) < 17 else None
+
+
+def _finite(text: str) -> float | None:
+    return x if math.isfinite(x := float(text)) else None
+
+
 def parse(raw: bytes) -> Entry:
+    """One JSON object, without tokens. Numbers that a browser cannot read become null."""
+    text = redact(raw.decode("utf-8", "replace"))
     try:
-        return table(json.loads(redact(raw.decode("utf-8", "replace"))))
+        return table(json.loads(text, parse_constant=lambda _: None, parse_int=_whole,
+                                parse_float=_finite))  # fmt: skip
     except (ValueError, RecursionError):
         return {}
 

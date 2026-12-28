@@ -366,6 +366,28 @@ def test_alerts_local_model_and_sites(run: Run, tmp_path: Path) -> None:
     assert s["web"][0] == {"host": "192.168.1.1", "count": 1, "refused": 1}
 
 
+def test_numbers_that_a_browser_cannot_read_do_not_break_the_page(
+    server: dashboard.Server, run: Run
+) -> None:
+    log = run.dir / "logs" / "menu-1-builder.json"
+    log.write_text('{"type": "result", "duration_ms": NaN, "num_turns": 1e999, '
+                   f'"total_cost_usd": 1{"0" * 400}, "timestamp": "0001-01-01"}}\n')  # fmt: skip
+    run.event("plan_usage", five_hour="nan%", spend=float("inf"))
+    q = f"run={run.dir.name}&name=menu-1-builder"
+    for path in (f"/api/log?{q}", f"/api/run?{q}"):
+        status, body, _ = ask(server, path)
+        assert status == 200 and b"NaN" not in body and b"Infinity" not in body
+
+
+def test_a_child_that_waits_for_another_turn_is_not_working(run: Run, tmp_path: Path) -> None:
+    kid = new_run(run.dir / "children" / "menu", Task("menu", "Menu", "d", status="running"))
+    kid.event("ask", role="builder", packet="menu-1-builder")
+    run.state.tasks[0].status = "queued"
+    run.save()
+    s = Runs(tmp_path).summary(run.dir.name)
+    assert not s["sessions"][0]["running"] and [d["child"] for d in s["doing"]] in ([], [""])
+
+
 def test_a_port_in_use_is_said_plainly(server: dashboard.Server, tmp_path: Path) -> None:
     with pytest.raises(OSError, match="is in use"):
         dashboard.serve(tmp_path, server.server_port)

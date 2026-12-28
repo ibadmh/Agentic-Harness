@@ -25,7 +25,7 @@
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {
-  display: grid; grid-template-rows: auto auto 1fr auto; background: var(--plane);
+  display: grid; grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); font-variant-ligatures: none; background: var(--plane);
   color: var(--ink); font: 14px/1.45 var(--ui); overflow: hidden;
 }
 h1, h2, h3, p, ul, ol, dl, dd, figure, pre { margin: 0; padding: 0; }
@@ -38,7 +38,7 @@ button { background: none; border: 0; padding: 0; cursor: pointer; text-align: l
 [hidden] { display: none !important; }
 .soft { color: var(--soft); }
 .mono, pre { font-family: var(--mono); font-size: 12px; }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font-variant-ligatures: none; }
 .good { color: var(--good); } .warn { color: var(--warn); } .bad { color: var(--bad); }
 .link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .num { font-variant-numeric: tabular-nums; }
@@ -50,7 +50,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
 }
 #who { display: flex; gap: 12px; align-items: center; min-width: 0; }
-#runs { max-width: 300px; min-width: 0; }
+#runs { max-width: 380px; min-width: 0; }
 select { background: var(--sheet); border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; }
 #goal { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
 #facts { display: flex; gap: 22px; align-items: center; }
@@ -70,7 +70,7 @@ select { background: var(--sheet); border: 1px solid var(--line); border-radius:
 }
 .band.quiet { background: light-dark(#fbf2dd, #352b17); }
 .band > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.band button { border: 1px solid currentColor; border-radius: 5px; padding: 1px 10px; flex: none; }
+.band > button { border: 1px solid currentColor; border-radius: 5px; padding: 1px 10px; flex: none; }
 
 /* panes */
 #panes { display: grid; min-height: 0; grid-template-columns: 300px minmax(0, 1fr) 400px; }
@@ -95,7 +95,7 @@ select { background: var(--sheet); border: 1px solid var(--line); border-radius:
 .group > summary { font: 600 13px/1.6 var(--head); color: var(--soft); }
 
 /* console */
-#console { display: grid; grid-template-rows: auto auto minmax(0, 1fr); background: var(--sheet); padding: 0; overflow: hidden; position: relative; }
+#console { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); background: var(--sheet); padding: 0; overflow: hidden; position: relative; }
 #chosen { display: flex; gap: 12px; align-items: center; padding: 10px 16px 6px; }
 #chosen h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #sessions { max-width: 260px; min-width: 0; }
@@ -132,8 +132,9 @@ select { background: var(--sheet); border: 1px solid var(--line); border-radius:
 #tabs button[aria-selected=true] { color: var(--ink); border-color: var(--accent); }
 .big { font: 600 26px/1.2 var(--head); }
 .block { border-top: 1px solid var(--line); padding: 7px 0; }
-.block > summary { display: flex; gap: 8px; align-items: baseline; list-style-position: outside; }
+.block > summary { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; list-style-position: outside; }
 .block > summary > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.block .share { flex-basis: 100%; }
 .block pre { margin-top: 6px; max-height: 60vh; overflow: auto; background: var(--sheet); border: 1px solid var(--line); border-radius: 5px; padding: 8px; }
 .share { height: 3px; margin-top: 4px; }
 .prose { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 72ch; }
@@ -487,7 +488,7 @@ const signed = (mark, text) => long({}, str(text).split("\n").map((x) => mark + 
 function drawTape() {
   const box = $("tape"), p = C.points, wide = box.clientWidth - 32, NS = "http://www.w3.org/2000/svg";
   if (p.length < 2 || wide < 80) { box.replaceChildren(); return; }
-  const top = Math.max(...p.map((x) => x.tokens)) * 1.12, high = 62, foot = 4, room = wide - 74;
+  const top = Math.max(...p.map((x) => x.tokens)) * 1.12, high = 62, foot = 4, room = wide - 92;
   const X = (i) => (i / (p.length - 1)) * room, Y = (t) => high - foot - (t / top) * (high - foot - 6);
   const s = (tag, a, text) => { const el = document.createElementNS(NS, tag); for (const k in a) el.setAttribute(k, a[k]); if (text) el.textContent = text; return el; };
   let d = `M0 ${Y(p[0].tokens)}`; p.forEach((x, i) => { if (i) d += `H${X(i)}V${Y(x.tokens)}`; });
@@ -495,7 +496,7 @@ function drawTape() {
   const hair = s("line", { class: "hair", y1: 0, y2: high - foot, visibility: "hidden" }), tip = h("div", { id: "tip", hidden: true });
   svg.append(s("path", { class: "area", d: `${d}V${high - foot}H0Z` }), s("path", { class: "edge", d }));
   for (const c of C.cuts) { const i = p.findIndex((x) => x.at >= c.at); if (i >= 0) svg.append(s("line", { class: "cut", x1: X(i), x2: X(i), y1: 0, y2: high - foot })); }
-  svg.append(hair, s("text", { x: room + 8, y: Math.min(high - 18, Math.max(12, Y(p.at(-1).tokens) + 4)) }, `${brief(p.at(-1).tokens)} now`));
+  svg.append(hair, s("text", { x: room + 8, y: Math.min(high - 18, Math.max(12, Y(p.at(-1).tokens) + 4)) }, `${brief(p.at(-1).tokens)} ${chosen()?.running ? "now" : "at the end"}`));
   const near = (e) => { const r = svg.getBoundingClientRect(); return Math.max(0, Math.min(p.length - 1, Math.round(((e.clientX - r.left) / room) * (p.length - 1)))); };
   svg.addEventListener("pointermove", (e) => {
     const i = near(e); hair.setAttribute("x1", X(i)); hair.setAttribute("x2", X(i)); hair.setAttribute("visibility", "visible");
@@ -546,7 +547,7 @@ function drawContext(el) {
         s.seconds ? [h("dt", null, "Took"), h("dd", null, span(s.seconds))] : null, s.cost_usd ? [h("dt", null, "Cost"), h("dd", null, `${money(s.cost_usd)}${s.estimated ? ", estimated" : ""}`)] : null,
         s.turns ? [h("dt", null, "Turns"), h("dd", null, count(s.turns))] : null, s.tries > 1 ? [h("dt", null, "Started"), h("dd", null, `${s.tries} times`)] : null),
       h("h3", null, "What it was shown at the start"), packet === "loading" ? h("p", { class: "empty" }, "Loading") : !sent.length ? h("p", { class: "empty" }, "The packet was not saved.") : null,
-      ...sent.map((p, i) => { const el = fold(`packet/${id}/${i}`, "block", [h("span", null, p.name.replaceAll("_", " ")), h("span", { class: "soft num" }, `${count(p.text.length)} characters`)], () => h("pre", null, p.text)); const bar = meter(p.text.length / all); bar.classList.add("share"); el.firstElementChild.after(bar); return el; }),
+      ...sent.map((p, i) => { const el = fold(`packet/${id}/${i}`, "block", [h("span", null, p.name.replaceAll("_", " ")), h("span", { class: "soft num" }, `${count(p.text.length)} characters`)], () => h("pre", null, p.text)); const bar = meter(p.text.length / all); bar.classList.add("share"); el.firstElementChild.append(bar); return el; }),
     ];
   });
 }
@@ -583,7 +584,7 @@ function drawTask(el) {
       t.blocked ? h("p", { class: "warn prose" }, `! The builder says it cannot be done as written: ${str(t.blocked)}`) : null,
       t.note ? (t.status === "needs_human" ? fold(`why/${S.run}/${t.id}`, "block", [h("span", { class: "bad" }, "Why it was given up")], () => h("pre", null, str(t.note))) : h("p", { class: "soft prose" }, str(t.note))) : null,
       list(t.cases).length ? h("h3", null, "Test cases") : null,
-      ...list(t.cases).map((c) => { const s = shotOf(shots, c), r = c.result ? results[c.result] : ["○", "soft", "not proven yet"]; return h("div", { class: "case" }, sign(r), " ", h("b", null, str(c.id)), ` ${str(c.feature)}`, h("div", null, str(c.steps), c.expected ? ` Expected: ${str(c.expected)}` : ""), h("div", { class: "soft" }, [`${str(c.kind)} case`, `tested by ${str(c.how)}`, r?.[2], c.source === "planner" ? "added by the planner" : ""].filter(Boolean).join(", ")), s ? picture(s) : null); }),
+      ...list(t.cases).map((c) => { const s = shotOf(shots, c), r = c.result ? results[c.result] : ["○", "soft", "not proven yet"]; return h("div", { class: "case" }, sign(r), " ", h("b", null, str(c.id)), ` ${str(c.feature)}`, h("div", null, str(c.steps)), c.expected ? h("div", null, `Expected: ${str(c.expected)}`) : null, h("div", { class: "soft" }, [`${str(c.kind)} case`, `tested by ${str(c.how)}`, r?.[2], c.source === "planner" ? "added by the planner" : ""].filter(Boolean).join(", ")), s ? picture(s) : null); }),
       extra.length ? [h("h3", null, "Other screenshots"), extra.map(picture)] : null,
       list(t.history).length ? h("h3", null, "What went wrong") : null,
       ...list(t.history).map((e, i) => fold(`try/${S.run}/${t.id}/${i}`, "block", [h("span", null, e.role === "merge" ? "Merge had to be repaired" : `Try ${str(e.attempt || i + 1)}, ${role(e.role).toLowerCase()}`, h("div", { class: "soft" }, [list(e.checks).length ? `failed: ${list(e.checks).map(str).join(", ")}` : "", list(e.timed_out).length ? `ran out of time: ${list(e.timed_out).map(str).join(", ")}` : e.timed_out === true ? "ran out of time" : "", e.disputed ? "says a test is wrong" : "", str(e.problem)].filter(Boolean).join("; ")))], () => h("pre", null, str(e.report) || "Nothing was recorded."))),
@@ -665,9 +666,13 @@ async function tick() {
   }
   if (mine === turn) ticking = setTimeout(tick, wait);
 }
+function called(id) {
+  const m = /^\d{4}(\d\d)(\d\d)-(\d\d)(\d\d)\d\d-(.+)$/.exec(id);
+  return m ? `${m[5]} (${+m[2]}/${+m[1]} ${m[3]}:${m[4]})` : id;
+}
 async function listRuns() {
   const all = await get("/api/runs", {}), pick = $("runs");
-  if (document.activeElement !== pick) put(pick, all, () => all.map((r) => h("option", { value: r.id }, `${r.id}  ${(statuses[r.status] || r.status).toLowerCase()}, ${r.done} of ${r.tasks} done`)));
+  if (document.activeElement !== pick) put(pick, all, () => all.map((r) => h("option", { value: r.id }, `${called(r.id)}, ${(statuses[r.status] || r.status).toLowerCase()}, ${r.done} of ${r.tasks} done`)));
   if (!all.length) {
     $("now").replaceChildren(h("p", { class: "empty" }, "There are no runs yet. Start one with:"), h("pre", null, "agentic-harness plan <repo> --design design.md"));
     lines.replaceChildren(h("p", { class: "empty" }, "This page shows a run as soon as there is one."));

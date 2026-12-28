@@ -68,7 +68,7 @@ class Server(ThreadingHTTPServer):
 
     def run(self, run: str, have: str = "") -> Entry:
         """The summary if it is not the one that the page has, and the running sessions."""
-        if run not in {r["id"] for r in self.runs.all()}:
+        if not self.runs.has(run):
             raise FileNotFoundError(run)
         with self.busy:
             version = self.runs.version(run)
