@@ -23,6 +23,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
+from . import app
 from .config import Check, Config
 from .context import FAILURE_CHARS
 from .network import SandboxError
@@ -164,6 +165,19 @@ class Job:
     command: str
     browser: bool = False
     counts: bool = True
+    app: bool = False  # runs with the project's app beside it
+    proves: Task | None = None  # the task whose browser cases must leave a screenshot
+    missing: set[str] = field(default_factory=set)  # those of its cases that left none
+
+
+def no_screenshots(ids: list[str]) -> Failure:
+    folder = f"/work/{'/'.join(app.SHOTS)}"
+    text = (
+        "The tests passed, but these browser cases saved no screenshot, so nothing shows that they "
+        f"ran: {', '.join(ids)}. A test that is skipped saves none. Each case saves "
+        f"{folder}/<case id>.png as its last step."
+    )
+    return Failure("screenshots", f"ls {folder}", Output(1, text))
 
 
 def passes(out: Output) -> bool:
@@ -195,6 +209,11 @@ class Gate:
         """
         off = set(self.run.state.baseline_failing or [])
         jobs = self._tests([task], "accept")
+        shown = set(app.browser_cases(task)) if self.cfg.app_start else set()
+        if shown:
+            app.clear_shots(self.repo.work, self.run.dir, task)
+            for job in jobs:
+                job.proves = task
         checks = [
             Job(c.name, c.run, c.browser, counts=c.name not in off)
             for c in checks_for(self.cfg, task, changed)
@@ -203,6 +222,10 @@ class Gate:
         jobs += sorted(checks, key=lambda job: not job.counts)
         outs = self._run(jobs, label)
         verdict = self._verdict(jobs, outs)
+        if shown and all(passes(out) for job, out in zip(jobs, outs, strict=True) if job.proves):
+            missing = shown.intersection(*(job.missing for job in jobs if job.proves))
+            if missing:
+                verdict.failures.append(no_screenshots(sorted(missing)))
         if verdict.passed:
             uncounted = [(j.name, out) for j, out in zip(jobs, outs, strict=True) if not j.counts]
             still = {name for name, out in uncounted if not passes(out)}
@@ -213,6 +236,11 @@ class Gate:
             for name in sorted(back):
                 self.run.event("check_back_on", check=name)
         return verdict
+
+    def try_tests(self, task: Task, label: str) -> list[tuple[str, Output]]:
+        """Run only the task's own tests. Returns each command with its output."""
+        jobs = self._tests([task], "accept")
+        return list(zip([job.command for job in jobs], self._run(jobs, label), strict=True))
 
     def finished_tests(self, tasks: list[Task], label: str) -> Verdict:
         """Run the tests of all these finished tasks again, on the committed code."""
@@ -226,10 +254,13 @@ class Gate:
         shown = [t for t in tasks if any(c.how == "browser" for c in t.cases)]
         browser = {p for t in shown for p in t.acceptance}
         commands = commands_for(self.cfg, [p for t in tasks for p in t.acceptance])
-        return [
-            Job(f"{name}{i}", command, browser=not browser.isdisjoint(files))
-            for i, (command, files) in enumerate(commands)
-        ]
+        jobs = []
+        for i, (command, files) in enumerate(commands):
+            shows = not browser.isdisjoint(files)
+            jobs.append(
+                Job(f"{name}{i}", command, browser=shows, app=shows and bool(self.cfg.app_start))
+            )
+        return jobs
 
     def _verdict(self, jobs: list[Job], outs: list[Output]) -> Verdict:
         return Verdict(
@@ -306,7 +337,12 @@ class Gate:
     def _one(self, job: Job, label: str, stop: threading.Event, **where: Any) -> Output:
         log = self.run.dir / "logs" / f"{label}-{job.name}.log"
         with self._browser_turn(stop) if job.browser else contextlib.nullcontext():
-            return self.sandbox.check(job.command, log, **where)
+            command = app.wrap(self.cfg, job.command) if job.app else job.command
+            out = self.sandbox.check(command, log, **where)
+        if job.proves:
+            work = where.get("work", self.repo.work)
+            job.missing = set(app.collect_shots(work, self.run.dir, job.proves))
+        return out
 
     @property
     def browser_lock(self) -> Path:

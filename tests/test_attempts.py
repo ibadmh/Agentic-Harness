@@ -434,7 +434,7 @@ def test_a_dependency_comes_with_its_interface_and_note(make):
 
 def test_the_packet_tells_the_truth_about_the_network(make):
     engine, _ = make(task("a"))
-    listed = packet_for(engine)
+    listed = packet_for(engine, config=CONFIG + '[sandbox]\ninternet = "allowlist"\n')
     assert "pypi.org" in listed
     opened = packet_for(engine, config=CONFIG + '[sandbox]\ninternet = "open"\n')
     assert "pypi.org" not in opened and "public site" in opened

@@ -29,12 +29,12 @@ A local model in [Ollama](https://ollama.com) acts as a scout: it answers search
 - **One task, one fresh session.** Long conversations drift. Every session starts empty and gets the same short packet: project rules, goal, task, recent progress, and the last failure.
 - **State lives in files and git.** If the machine restarts, a run continues from the last commit.
 - **Code has the last word.** A task's tests are written before its code and must fail first. They are put back before every check, and so are the project's older tests and `conftest.py`, unless the plan you approved lets the task change them. A builder can still write code that only satisfies the tests, so good test cases matter.
-- **Models work in a box.** The container sees a copy of the files, without the git history. Its only way out is a proxy with a list of allowed hosts, unless you choose open internet (below). Checks run with no network at all.
+- **Models work in a box.** The container sees a copy of the files, without the git history. It never holds your Claude sign-in: a small gateway outside it adds that to each request. Its only other way out is a proxy that logs every host and refuses your home network. Checks run with no network at all.
 - **Nothing is merged or pushed.** The result is a new branch in your local repo.
 
 ## Set up
 
-You need Linux or WSL2, Docker, [uv](https://docs.astral.sh/uv/) and a Claude sign-in. Ollama is optional.
+You need Linux or WSL2, Docker 28 or newer, [uv](https://docs.astral.sh/uv/) and a Claude sign-in. Ollama is optional.
 
 ```bash
 uv tool install git+https://github.com/ibadmh/Agentic-Harness
@@ -86,9 +86,11 @@ Spending caps use Claude Code's own estimate at API prices, and a session can go
 | `gate.parallel_checks` | Checks that run at the same time. |
 | `paths` of a check | Skips that check when a task changed no such file. |
 | `[app]` | How to start your app and its address, so that cases can be tested in a real browser (Chromium). |
-| `sandbox.internet` | `"allowlist"` (default) or `"open"`. |
+| `sandbox.internet` | `"open"` (default) or `"allowlist"`. |
 
-**Open internet has a risk.** With `"open"`, sessions can read any public website. Every host is logged and your home network stays blocked. But a malicious page could talk a model into sending your code somewhere. Keep `"allowlist"` for private projects.
+**Open internet has a risk.** With `"open"`, sessions can read any public website. Every host is logged in the run's `logs/network.jsonl`, and private addresses are refused. But a malicious page could talk a model into sending your code somewhere, and the public address of your own router cannot be recognised. Set `"allowlist"` for private projects: then only the hosts in `sandbox.allow_hosts` can be reached. Installing packages always uses that list, so a private package mirror on a home network does not work.
+
+**Browser tests** use the Playwright 1.66.1 that is in the image. If your project has its own copy, it must be that version, or set `executablePath` to `/opt/browsers/chromium`.
 
 ## Limits of this version
 

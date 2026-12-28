@@ -107,6 +107,9 @@ def parse(project: str, machine: str = "") -> Config:
         acceptance = tuple(Acceptance(**a) for a in gate.get("acceptance", []))
     except TypeError as e:
         raise ConfigError(str(e)) from e
+    names = [c.name for c in checks]
+    if twice := {n for n in names if names.count(n) > 1}:  # their logs would overwrite each other
+        raise ConfigError(f"gate.checks: more than one check is named {', '.join(sorted(twice))}")
     for role in roles.values():
         if role.provider not in PROVIDERS:
             raise ConfigError(f"roles.{role.name}: unknown provider {role.provider!r}")
