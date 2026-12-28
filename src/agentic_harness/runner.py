@@ -86,7 +86,9 @@ def with_engine(folder: Path, action: str) -> bool:
     try:
         with sandbox.running():
             scout = make_scout(cfg)
-            engine = Engine(cfg, run, Repo(folder), sandbox, ClaudeCode(sandbox), scout, standby)
+            has_plan = "CLAUDE_CODE_OAUTH_TOKEN" in login
+            agent = ClaudeCode(sandbox, internet=cfg.internet == "open", plan=has_plan)
+            engine = Engine(cfg, run, Repo(folder), sandbox, agent, scout, standby)
             if cfg.roles["scout"].provider != "none":
                 sandbox.on_question = partial(answer_question, engine)
             if action == "plan":
