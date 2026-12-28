@@ -114,7 +114,7 @@ def parse(project: str, machine: str = "") -> Config:
         if role.provider not in PROVIDERS:
             raise ConfigError(f"roles.{role.name}: unknown provider {role.provider!r}")
         if role.name != "scout" and role.provider != "claude":
-            raise ConfigError(f"roles.{role.name}: v0.1 supports only provider 'claude' here")
+            raise ConfigError(f"roles.{role.name}: only provider 'claude' works here")
         if role.name == "scout" and role.provider == "claude":
             raise ConfigError("roles.scout: use 'ollama' or 'none'")
     for rule in acceptance:
