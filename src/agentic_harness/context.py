@@ -11,6 +11,7 @@ import re
 from importlib import resources
 from pathlib import Path
 
+from . import app
 from .config import Config
 from .repo import Repo
 from .state import Run, Task, write_atomic
@@ -47,12 +48,18 @@ def commands(cfg: Config, task: Task) -> str:
     return "\n".join(f"  - `{line}`" for line in lines)
 
 
-def shorten_log(text: str) -> str:
+def network(cfg: Config) -> str:
+    if cfg.internet == "open":
+        return "Any public site can be reached over the network; every request is logged."
+    return f"Only these hosts can be reached over the network: {', '.join(cfg.allow_hosts)}."
+
+
+def shorten_log(text: str, limit: int = FAILURE_CHARS) -> str:
     """Drop colour codes and keep both ends: the first error and the summary matter most."""
     text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text).strip()
-    if len(text) <= FAILURE_CHARS:
+    if len(text) <= limit:
         return text
-    head, end = FAILURE_CHARS // 3, FAILURE_CHARS * 2 // 3
+    head, end = limit // 3, limit * 2 // 3
     return f"{text[:head]}\n[... {len(text) - head - end} characters cut ...]\n{text[-end:]}"
 
 
@@ -60,6 +67,18 @@ def packet(instructions: str, sections: list[tuple[str, str]]) -> str:
     parts = [instructions]
     parts += [f"<{name}>\n{body.strip()}\n</{name}>" for name, body in sections if body.strip()]
     return "\n\n".join(parts) + "\n"
+
+
+def dependencies(run: Run, task: Task) -> str:
+    """What the task builds on, however long ago that was finished. The contract has only ids."""
+    notes = (run.dir / "progress.md").read_text(encoding="utf-8").split("\n\n")
+    items = []
+    for t in run.state.tasks:
+        if t.id in task.depends_on:
+            start = f"{t.id} {t.title}: "
+            note = next((n[len(start) :] for n in reversed(notes) if n.startswith(start)), t.note)
+            items.append({"id": t.id, "title": t.title, "interface": t.interface, "note": note})
+    return json.dumps(items, indent=1) if items else ""
 
 
 def task_packet(
@@ -75,6 +94,7 @@ def task_packet(
         kind,
         acceptance=", ".join(task.acceptance),
         commands=commands(cfg, task),
+        network=network(cfg),
         scout=template("scout") + "\n" if has_scout else "",
     )
     return packet(
@@ -83,6 +103,8 @@ def task_packet(
             ("project_rules", rules(repo)),
             ("goal", run.state.goal),
             ("task", json.dumps(task.contract(), indent=1)),
+            ("depends_on", dependencies(run, task)),
+            ("app", app.notes(cfg, task)),
             ("recent_progress", run.recent_progress()),
             ("previous_attempt_failed", failure),
         ],
