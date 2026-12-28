@@ -143,7 +143,8 @@ def text_part(f: BinaryIO, end: int | None = None, part: int = PART) -> Entry:
 
 def sections(packet: str) -> list[Entry]:
     """A packet's parts, as context.packet writes them: instructions, then <name> blocks."""
-    found, at = [], 0
+    found: list[Entry] = []
+    at = 0
     for m in re.finditer(r"^<([a-z_]+)>\n(.*?)\n</\1>$", packet, re.M | re.S):
         if before := packet[at : m.start()].strip():
             found.append({"name": "instructions" if not found else "text", "text": before})
@@ -221,7 +222,7 @@ def _input(value: Any) -> Entry:
 def entries(at: int, event: Entry, whole: bool = False) -> Iterator[Entry]:
     """What the console shows of one event. Heartbeats and empty thoughts are left out."""
     kind, sub = event.get("type"), event.get("subtype")
-    base = {"at": at, "time": when(event.get("timestamp") or event.get("written_at"))}
+    base: Entry = {"at": at, "time": when(event.get("timestamp") or event.get("written_at"))}
     if event.get("parent_tool_use_id"):
         base["inner"] = True  # a helper session inside this one
     if kind in {"assistant", "user"}:
@@ -284,7 +285,8 @@ def transcript(
         assert after is not None
         start = max(0, after)
         end, data = lines_after(f, start)
-    found, at = [], start
+    found: list[Entry] = []
+    at = start
     for raw in data.splitlines(keepends=True):
         found += entries(at, parse(raw))
         at += len(raw)

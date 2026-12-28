@@ -199,7 +199,9 @@ def serve(home: Path, port: int) -> int:
             raise
         raise OSError(f"port {port} is in use; choose another with --port") from None
     with server:
-        print(f"Watching {home / 'runs'}\nOpen http://127.0.0.1:{server.server_port} (Ctrl+C stops)")
+        print(
+            f"Watching {home / 'runs'}\nOpen http://127.0.0.1:{server.server_port} (Ctrl+C stops)"
+        )
         sys.stdout.flush()
         try:
             server.serve_forever()

@@ -360,7 +360,7 @@ function drawAgents() {
 
 /* -- console ------------------------------------------------------------------------------ */
 
-const C = { gen: 0, id: "", start: 0, end: 0, size: 0, tools: new Map(), lone: new Map(), points: [], cuts: [], follow: true, timer: 0, stop: null };
+const C = { gen: 0, open: "", id: "", start: 0, end: 0, size: 0, tools: new Map(), lone: new Map(), points: [], cuts: [], follow: true, timer: 0, stop: null };
 const lines = $("lines");
 
 function chosen() { const s = S.sum?.sessions.find((x) => key(x) === S.session); return s && alive(s); }
@@ -371,7 +371,7 @@ function pickSession(s, auto) {
   openConsole(s); draw();
 }
 function openConsole(s) {
-  S.session = key(s); C.gen++; C.stop?.abort(); clearTimeout(C.timer);
+  S.session = C.open = key(s); C.gen++; C.stop?.abort(); clearTimeout(C.timer);
   Object.assign(C, { id: "", start: 0, end: 0, size: 0, tools: new Map(), lone: new Map(), points: [], cuts: [], follow: true, stop: new AbortController() });
   lines.replaceChildren(h("p", { class: "empty" }, "Loading")); $("latest").hidden = true; drawTape();
   remember(); more(C.gen, "end");
@@ -639,6 +639,7 @@ function draw() {
 function follow() {
   // Stay with an agent: when its session ends, go on to the next one for the same task.
   const all = S.sum.sessions, now = all.find((s) => key(s) === S.session), live = all.filter((s) => s.running);
+  if (now && C.open !== S.session) return openConsole(now); // chosen by the address
   if (now?.running || (now && !S.auto)) return;
   const at = S.session.indexOf("/"), child = at < 0 ? null : S.session.slice(0, at);
   const next = live.find((s) => s.child === child) || (S.picked ? null : live[0]) || (now ? null : live[0] || all.at(-1));
@@ -674,7 +675,7 @@ async function listRuns() {
   pick.hidden = !all.length; if (S.run) pick.value = S.run;
 }
 function choose(run) {
-  Object.assign(S, { run, version: "", sum: null, session: "", auto: true, picked: false, task: "" }); C.gen++; C.stop?.abort(); clearTimeout(C.timer);
+  Object.assign(S, { run, version: "", sum: null, session: "", auto: true, picked: false, task: "" }); C.open = ""; C.gen++; C.stop?.abort(); clearTimeout(C.timer);
   for (const id of ["now", "tasks", "detail", "bands", "facts", "sessions"]) { $(id).was = undefined; $(id).replaceChildren(); }
   lines.replaceChildren(); $("runs").value = run; remember(); tick();
 }
@@ -691,7 +692,7 @@ listRuns().catch(() => {}).then(() => {
   if (run && [...$("runs").options].some((o) => o.value === run)) {
     if (run !== S.run) choose(run);
     S.task = start.get("task") || ""; if (tabs[start.get("tab")]) S.tab = start.get("tab");
-    if (start.get("session")) { S.session = start.get("session"); S.auto = false; S.picked = true; const wait = setInterval(() => { if (!S.sum) return; clearInterval(wait); const s = chosen(); if (s) openConsole(s); else S.session = ""; }, 50); }
+if (start.get("session")) Object.assign(S, { session: start.get("session"), auto: false, picked: true });
   }
   tick();
 });

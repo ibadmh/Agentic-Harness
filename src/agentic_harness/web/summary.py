@@ -42,9 +42,7 @@ class Runs:
 
     # -- files -------------------------------------------------------------------------------
 
-    def _read(
-        self, make: Callable[[Any], Any], otherwise: Any, *names: str, keep: str = ""
-    ) -> Any:
+    def _read(self, make: Callable[[Any], Any], otherwise: Any, *names: str, keep: str = "") -> Any:
         """`make` of an open file, or what it gave last time if the file is still the same."""
         try:
             with reading.open_file(self.folder, *names) as f:
