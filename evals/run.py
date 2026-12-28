@@ -162,7 +162,9 @@ def with_harness(way: str, out: Path, args: argparse.Namespace, login: dict[str,
     command, repo = harness_command(way, out), out / "repo"
     if way == "v0.2":
         env["PYTHONPATH"] = str(REPO / "src")
-    plan = ["plan", str(repo), "--design", str(repo / "design.md"), "--yes"]
+    # Containers are named after the run, and two builds may start in the same second.
+    name = f"{args.name}-{os.getpid()}"
+    plan = ["plan", str(repo), "--design", str(repo / "design.md"), "--yes", "--name", name]
     for step in (plan, ["work"]):
         if why := watched([*command, *step], env, out, args.stop_at):
             break
@@ -180,7 +182,7 @@ def with_harness(way: str, out: Path, args: argparse.Namespace, login: dict[str,
 def with_claude(out: Path, args: argparse.Namespace, login: dict[str, str]) -> str:
     """One session, asked by the harness's own code, so container, network and tools are equal."""
     repo = out / "repo"
-    ident = f"{time.strftime('%Y%m%d-%H%M%S')}-claude-{args.name}"
+    ident = f"{time.strftime('%Y%m%d-%H%M%S')}-claude-{args.name}-{os.getpid()}"
     base = git("rev-parse", "HEAD", cwd=repo).strip()
     state = RunState(id=ident, source=str(repo), base=base, branch=f"claude/{ident}")
     folder = out / "home" / "runs" / ident

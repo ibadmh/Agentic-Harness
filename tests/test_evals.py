@@ -367,6 +367,8 @@ def test_what_a_run_used(tmp_path):
     (tmp_path / "run.json").write_text(json.dumps(new))
     got = scoring.used_by(tmp_path)
     assert (got["cost_usd"], got["open_findings"]) == (5.0, 1)
+    (tmp_path / "events.jsonl").unlink()  # stopped before anything happened
+    assert scoring.used_by(tmp_path)["sessions"] == 2
 
 
 def made_up(way, passed, cost, **more):

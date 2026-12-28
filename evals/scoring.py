@@ -167,8 +167,10 @@ def used_by(path: Path) -> dict[str, object]:
                 "given_up": sum(t["status"] == "needs_human" for t in tasks),
                 "open_findings": max(len(still), len(state["open_findings"])),
             }  # fmt: skip
-        events = (path / "events.jsonl").read_text(encoding="utf-8").splitlines()
-        times = [datetime.fromisoformat(json.loads(line)["at"]) for line in events]
+        times = []
+        with contextlib.suppress(OSError, ValueError):  # a run that was cut off
+            for line in (path / "events.jsonl").read_text(encoding="utf-8").splitlines():
+                times.append(datetime.fromisoformat(json.loads(line)["at"]))
         if times:
             facts["wall_seconds"] = round((times[-1] - times[0]).total_seconds())
     return facts
