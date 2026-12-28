@@ -147,6 +147,11 @@ class Repo:
         args = ["--stat=160"] if stat else []
         return self._git("diff", *args, "--no-ext-diff", "--no-textconv", base, "HEAD")
 
+    @classmethod
+    def for_child(cls, parent: Path, folder: Path, branch: str) -> Repo:
+        """A copy of its own for one task, from the parent run's last commit."""
+        raise NotImplementedError
+
     def deliver(self, source: Path, branch: str) -> None:
         """Add the finished branch to the source repo. Its current checkout is not touched."""
         git("fetch", "--quiet", "--no-tags", str(self.git_dir), f"{branch}:{branch}", cwd=source)

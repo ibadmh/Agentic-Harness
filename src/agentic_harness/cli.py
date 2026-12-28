@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import re
@@ -19,15 +18,12 @@ from importlib import resources
 from pathlib import Path
 from types import FrameType
 
-from . import __version__
-from .claude import ClaudeCode
-from .config import Config, ConfigError, parse
-from .engine import Engine, Paused
+from . import __version__, children, dashboard, usage
+from .config import ConfigError
 from .repo import GitError, Repo, git
-from .sandbox import SECRETS, DockerSandbox, SandboxError
-from .scout import make_scout
-from .standby import Standby
-from .state import DONE, NEEDS_HUMAN, QUEUED, RUNNING, Run, RunState
+from .report import report_text
+from .runner import find, home, lock, runs, secrets, settings, with_engine
+from .state import NEEDS_HUMAN, QUEUED, Run, RunState
 
 STARTER = """\
 # agentic-harness settings for this project. See default.toml in the harness for every option.
@@ -44,105 +40,6 @@ run = "pytest -q"
 pattern = "*test_*.py"
 run = "pytest -q {files}"
 """
-
-
-def home() -> Path:
-    return Path(os.environ.get("AGENTIC_HARNESS_HOME", "~/.agentic-harness")).expanduser()
-
-
-def settings(project: Path | None) -> Config:
-    machine = home() / "config.toml"
-    return parse(
-        project.read_text(encoding="utf-8") if project else "",
-        machine.read_text(encoding="utf-8") if machine.is_file() else "",
-    )
-
-
-def secrets() -> dict[str, str]:
-    """The Claude sign-in, from the environment or from a file only its owner can read."""
-    found = {k: os.environ[k] for k in SECRETS if os.environ.get(k)}
-    path = home() / "credentials"
-    if path.is_file():
-        if path.stat().st_mode & 0o077:
-            raise SystemExit(f"{path} is readable by others. Fix it with: chmod 600 {path}")
-        for line in path.read_text().splitlines():
-            key, _, value = line.partition("=")
-            if key.strip() in SECRETS and value.strip():
-                found.setdefault(key.strip(), value.strip())
-    return dict(list(found.items())[:1])  # one sign-in is enough; the plan's token comes first
-
-
-def runs() -> list[Path]:
-    folder = home() / "runs"
-    return sorted(p.parent for p in folder.glob("*/run.json")) if folder.is_dir() else []
-
-
-def find(name: str | None) -> Path:
-    all_runs = runs()
-    if name is None and all_runs:
-        return all_runs[-1]
-    for path in all_runs:
-        if path.name == name:
-            return path
-    raise SystemExit(f"no such run: {name}" if name else "there are no runs yet")
-
-
-def lock() -> object:
-    """Only one harness process works at a time: the PC has memory for one container."""
-    home().mkdir(parents=True, exist_ok=True, mode=0o700)
-    handle = (home() / "lock").open("w")
-    try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        raise SystemExit("another harness process is already working") from None
-    return handle
-
-
-def with_engine(folder: Path, action: str) -> bool:
-    """Open a run, do one thing with it, and record why if it had to stop."""
-    run = Run.load(folder)
-    cfg = settings(folder / "config.toml")
-    login = secrets()
-    if not login:
-        raise SystemExit(f"no Claude sign-in found; see README.md, or run: {sys.argv[0]} doctor")
-    standby = Standby(cfg.standby_file)
-    sandbox = DockerSandbox(cfg, folder, standby, login)
-    standby.wait(run.event)
-    try:
-        with sandbox.running():
-            scout = make_scout(cfg)
-            engine = Engine(cfg, run, Repo(folder), sandbox, ClaudeCode(sandbox), scout, standby)
-            if cfg.roles["scout"].provider != "none":
-                sandbox.on_question = engine.answer_question
-            if action == "plan":
-                differences = engine.plan()
-                (folder / "plan.md").write_text(plan_text(run, differences), encoding="utf-8")
-            else:
-                engine.execute()
-        return True
-    except (Paused, SandboxError, GitError) as e:
-        if action != "plan":
-            run.state.status = "paused"
-        run.state.note = str(e)[:4000]
-        run.save()
-        run.event("paused", reason=str(e)[:400])
-        return False
-
-
-def plan_text(run: Run, differences: list[str]) -> str:
-    lines = [f"# Plan for {run.state.id}", "", run.state.goal, ""]
-    if differences:
-        lines += ["## Where the repo and the design differ", ""]
-        lines += [f"- {d}" for d in differences] + [""]
-    lines += ["## Tasks, in order", ""]
-    for t in run.state.tasks:
-        after = f" (after {', '.join(t.depends_on)})" if t.depends_on else ""
-        lines += [f"### {t.id}: {t.title}{after}", "", t.description, ""]
-        lines += [f"- {c}" for c in t.criteria] + [""]
-    return "\n".join(lines)
-
-
-# -- commands --------------------------------------------------------------------------------
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -324,43 +221,6 @@ def cmd_work(args: argparse.Namespace) -> int:
     return 0
 
 
-def report_text(run: Run) -> str:
-    s = run.state
-    done = [t for t in s.tasks if t.status == DONE]
-    lines = [f"# Report for {s.id}", "", f"Status: {s.status}. {len(done)} of {len(s.tasks)} "
-             f"tasks done, about ${s.spend_usd:.2f} at API prices.", ""]  # fmt: skip
-    if s.note:
-        lines += [s.note, ""]
-    if s.open_findings:
-        lines += ["## Not ready: blocking problems from the last review", ""]
-        lines += [f"- {f}" for f in s.open_findings] + [""]
-    if s.baseline_failing:
-        names = ", ".join(s.baseline_failing)
-        lines += [f"These checks already failed before the run, so they were not used: {names}", ""]
-    if stuck := [t for t in s.tasks if t.status == NEEDS_HUMAN]:
-        lines += ["## Needs you", ""]
-        lines += [f"### {t.id}: {t.title}\n\n```\n{t.note}\n```\n" for t in stuck]
-    if now := [t for t in s.tasks if t.status == RUNNING]:
-        lines += ["## Working on", ""] + [f"- {t.id}: {t.title}" for t in now] + [""]
-    if waiting := [t for t in s.tasks if t.status == QUEUED]:
-        lines += ["## Not started", ""] + [f"- {t.id}: {t.title}" for t in waiting] + [""]
-    if done:
-        lines += ["## Done", ""]
-        for t in done:
-            extra = f" {t.note}" if t.note else ""
-            lines.append(f"- {t.id}: {t.title} ({t.attempts} tries, {t.commit[:8]}).{extra}")
-        lines.append("")
-    reviews = sorted(run.dir.glob("review-*.json"))
-    if reviews:
-        review = json.loads(reviews[-1].read_text())
-        lines += ["## Last review", "", review["summary"], ""]
-        lines += [
-            f"- {f['severity']}: {f['title']} ({f['file']}). {f['problem']}"
-            for f in review["findings"]
-        ]
-    return "\n".join(lines) + "\n"
-
-
 def deliver(folder: Path) -> None:
     run = Run.load(folder)
     (folder / "report.md").write_text(report_text(run), encoding="utf-8")
@@ -424,6 +284,16 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("deliver", help="copy the branch so far into the source repo")
     p.add_argument("run", nargs="?")
     p.set_defaults(func=cmd_deliver)
+
+    p = sub.add_parser("dashboard", help="watch runs live in a browser, on this machine only")
+    p.add_argument("--port", type=int, default=8765)
+    p.set_defaults(func=lambda a: dashboard.serve(home(), a.port))
+    p = sub.add_parser("scout", help="show how much the local model was used")
+    p.add_argument("run", nargs="?")
+    p.set_defaults(func=lambda a: usage.show(find(a.run)))
+    p = sub.add_parser("child", help="used by the harness itself: build one task of a parent run")
+    p.add_argument("folder")
+    p.set_defaults(func=lambda a: children.main(Path(a.folder)))
 
     args = parser.parse_args(argv)
     try:

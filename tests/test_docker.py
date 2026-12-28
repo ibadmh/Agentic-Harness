@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from agentic_harness.config import parse
+from agentic_harness.network import docker
 from agentic_harness.sandbox import DockerSandbox
 from agentic_harness.standby import Standby
 
@@ -80,9 +81,9 @@ def test_walls(box, monkeypatch):
         time.sleep(3)
         flag.touch()
         time.sleep(12)
-        assert "Paused" in box._docker("ps", "--filter", f"name=^{box.prefix}-")
+        assert "Paused" in docker("ps", "--filter", f"name=^{box.prefix}[.]")
         flag.unlink()
         assert "finished" in job.result().text
 
-    left = box._docker("ps", "-q", "--filter", f"name=^{box.prefix}-")
+    left = docker("ps", "-q", "--filter", f"name=^{box.prefix}[.]")
     assert len(left.split()) == 1  # only the proxy

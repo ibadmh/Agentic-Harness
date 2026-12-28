@@ -19,9 +19,10 @@ from agentic_harness.claude import (
 from agentic_harness.config import ConfigError, parse
 from agentic_harness.context import FAILURE_CHARS, shorten_log
 from agentic_harness.gate import acceptance_commands
+from agentic_harness.planning import PlanError, check_plan
 from agentic_harness.sandbox import Output, tail
 from agentic_harness.scout import OllamaScout, look_up
-from agentic_harness.state import PlanError, Run, check_plan
+from agentic_harness.state import Run
 
 
 def test_misspelled_setting_is_an_error():

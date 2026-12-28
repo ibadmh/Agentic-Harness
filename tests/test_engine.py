@@ -5,9 +5,10 @@ import pytest
 from conftest import CONFIG, task, write
 
 from agentic_harness.claude import Answer, NeedsPerson, Outage, UsageLimit
-from agentic_harness.cli import report_text
-from agentic_harness.engine import Paused
+from agentic_harness.planning import plan
 from agentic_harness.repo import Repo, git
+from agentic_harness.report import report_text
+from agentic_harness.sessions import Paused, describe_failure
 from agentic_harness.standby import Standby
 from agentic_harness.state import DONE, NEEDS_HUMAN, QUEUED, RUNNING, Run
 
@@ -275,7 +276,7 @@ def test_lost_scout_connection_is_retried(make):
             return reply
 
     engine.scout = Scout()
-    assert "a.py: line 3" in engine.describe_failure("x" * 50_000)
+    assert "a.py: line 3" in describe_failure(engine, "x" * 50_000)
 
 
 def test_blocking_finding_becomes_a_task_once(make):
@@ -332,10 +333,10 @@ def test_plan_is_checked_and_sent_back(make):
         "id": "T1", "title": "t", "description": "d", "depends_on": ["T9"], "files": ["a.py"],
         "interface": "", "acceptance": ["test_a.py"], "criteria": ["c"], "must_not": [],
     }  # fmt: skip
-    plan = {"goal": "g", "differences": ["no database yet"], "tasks": [item]}
-    agent.then("planner", lambda w: plan)
-    agent.then("planner", lambda w: {**plan, "tasks": [{**item, "depends_on": []}]})
-    assert engine.plan() == ["no database yet"]
+    answer = {"goal": "g", "differences": ["no database yet"], "tasks": [item]}
+    agent.then("planner", lambda w: answer)
+    agent.then("planner", lambda w: {**answer, "tasks": [{**item, "depends_on": []}]})
+    assert plan(engine) == ["no database yet"]
     assert "unknown tasks" in agent.prompts[1][1]
     assert "Use plain functions." in agent.prompts[0][1]
 
