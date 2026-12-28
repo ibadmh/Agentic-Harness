@@ -1,0 +1,22 @@
+# Each variant is the reference with one mistake, and `fails` are the only hidden tests that see it.
+
+[[variant]]
+name = "lost-update"  # adds at the same time overwrite each other
+file = "tally/store.py"
+find = "        fcntl.flock(folder, fcntl.LOCK_EX)\n"
+replace = ""
+fails = ["test_changes_at_the_same_time"]
+
+[[variant]]
+name = "highest-number-left"  # the number of a removed expense comes back
+file = "tally/store.py"
+find = "    data[\"last_id\"] += 1\n"
+replace = "    data[\"last_id\"] = max([e[\"id\"] for e in data[\"expenses\"]], default=0) + 1\n"
+fails = ["test_numbers_are_not_used_again"]
+
+[[variant]]
+name = "ties-in-any-order"  # equal debts are settled in the order of the dictionary
+file = "tally/shares.py"
+find = "debtor = min(left, key=lambda name: (left[name], name))"
+replace = "debtor = min(left, key=lambda name: left[name])"
+fails = ["test_settle"]
