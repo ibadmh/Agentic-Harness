@@ -60,17 +60,19 @@ python evals/run.py score ~/try/notes --name notes --way "claude by hand" --run 
 
 ## What it costs
 
-Measured with 0.1 in December 2026, at API prices as estimated by Claude Code:
+One run of each way on `tally` on 28 December 2026, at API prices as estimated by Claude Code:
 
-| Run | Tasks | Cost |
-|---|---|---|
-| an earlier, smaller `tally`, under older settings | 7 | $3.09 |
-| a change to that tool | 4 | $2.40 |
-| a large private project | 85 | $102, or $1.20 per task |
+| Way | Hidden checks passed | Time | Cost | Sessions |
+|---|---|---|---|---|
+| plain Claude Code (Opus 5.6) | 31 of 31 | 5 minutes | $1.18 | 1 |
+| 0.2, one worker | 31 of 31 | 16 minutes | $3.17 | 20 |
+| 0.1 | 31 of 31 | 20 minutes | $4.12 | 28 |
 
-Version 0.2 with one worker built `tally` once: 9 tasks, $3.17, 16 minutes and about an eighth of a 5-hour window.
+On a project this small the harness gave the same result for about three times the time and money. `tally` is too easy to tell the ways apart by quality: use `ledger` or `notes` for that. There is no measurement of those yet.
 
-From this, expect about $3 to $8 for a harness run of `tally` and $8 to $15 for `ledger` or `notes`. That is a guess, and there is no measurement yet for the single session. Do one `tally` run of each way first, and replace these numbers.
+The 0.2 build was first scored 30 of 31. The failed test asked for something that the design does not say, so it was corrected before the other two were built.
+
+For larger work there is one measurement, of 0.1: a private project with 85 tasks cost $102, or $1.20 per task.
 
 ## Limits
 
