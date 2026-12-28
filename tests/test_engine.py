@@ -278,7 +278,7 @@ def test_blocking_finding_becomes_a_task_once(make):
     engine, agent = make(task("a"), config=CONFIG + "[limits]\nreview_rounds = 1\n")
     finding = {
         "title": "f ignores zero", "severity": "blocking", "file": "a.py",
-        "problem": "p", "how_to_test": "h",
+        "problem": "p", "evidence": "f(0) returned 1", "how_to_test": "h",
     }  # fmt: skip
     agent.then("tester", write(test_a=TEST_A)).then("builder", write(a=GOOD_A))
     agent.then("reviewer", lambda w: {"findings": [finding]})
