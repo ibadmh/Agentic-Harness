@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import time
+from importlib import resources
 
 import pytest
 
@@ -128,6 +129,11 @@ def test_only_tasks_with_a_browser_case_need_the_app():
     assert app.notes(cfg, task_with(unit)) == app.notes(parse(""), task_with(browser)) == ""
 
 
+def test_sessions_are_told_the_version_in_the_image():
+    text = resources.files("agentic_harness").joinpath("docker/Dockerfile").read_text()
+    assert f"@playwright/test@{app.VERSION} " in text
+
+
 def test_screenshots_are_collected_with_care(tmp_path):
     work, run_dir = tmp_path / "work", tmp_path / "run"
     shots = work / ".harness" / "shots"
@@ -146,11 +152,16 @@ def test_screenshots_are_collected_with_care(tmp_path):
     assert [p.name for p in saved.iterdir()] == ["good.png"]
     assert (saved / "good.png").read_bytes() == PNG
 
+    # The next folder of the same task has other pictures, and does not undo the first.
+    (tmp_path / "second").mkdir()
+    assert app.collect_shots(tmp_path / "second", run_dir, task) == names
+    assert (saved / "good.png").exists()
+
     # An older picture must not stand in for one that is missing now.
-    app.clear_shots(work)
+    app.clear_shots(work, run_dir, task)
     assert not (work / ".harness" / "shots").exists()
     assert app.collect_shots(work, run_dir, task) == names
-    assert not list(saved.iterdir())
+    assert not saved.exists()
 
     # Nor may the folder itself lead out of the project.
     elsewhere = tmp_path / "elsewhere"
@@ -158,12 +169,12 @@ def test_screenshots_are_collected_with_care(tmp_path):
     (elsewhere / "good.png").write_bytes(PNG)
     shots.symlink_to(elsewhere)
     assert "good" in app.collect_shots(work, run_dir, task)
-    app.clear_shots(work)
+    app.clear_shots(work, run_dir, task)
     assert (elsewhere / "good.png").exists() and not shots.is_symlink()
     (work / ".harness").rmdir()
     (elsewhere / "shots").mkdir()
     (work / ".harness").symlink_to(elsewhere)
-    app.clear_shots(work)
+    app.clear_shots(work, run_dir, task)
     assert (elsewhere / "shots").exists() and "good" in app.collect_shots(work, run_dir, task)
 
 
@@ -188,11 +199,11 @@ def fake_docker(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "ANSWERED_SECONDS", 1)
     (tmp_path / "work").mkdir()
 
-    def run(session):
+    def run(session, minutes=1.0):
         (folder / "session").write_text(session)
         box = DockerSandbox(parse(""), tmp_path, Standby(None), {})
         start = time.monotonic()
-        out = box.agent(["claude"], "", tmp_path / "log", writable=True, minutes=1)
+        out = box.agent(["claude"], "", tmp_path / "log", writable=True, minutes=minutes)
         return out, time.monotonic() - start, (folder / "calls").read_text()
 
     return run
@@ -205,6 +216,12 @@ def test_a_session_ends_soon_after_its_answer(fake_docker):
     out, seconds, _ = fake_docker(f"echo '{RESULT}'; exec sleep 50")
     assert seconds < 15 and not out.timed_out and out.code == 0
     assert '"total_cost_usd": 0.5' in out.text
+
+
+def test_the_time_limit_does_not_discard_an_answer(fake_docker, monkeypatch):
+    monkeypatch.setattr(sandbox, "ANSWERED_SECONDS", 30)
+    out, _, _ = fake_docker(f"echo '{RESULT}'; exec sleep 50", minutes=0.02)
+    assert not out.timed_out and out.code == 0
 
 
 def test_other_lines_do_not_end_a_session(fake_docker):

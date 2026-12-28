@@ -2,16 +2,19 @@
 
     kind     network                credentials   used for
     setup    package registries     none          installing dependencies
-    agent    Claude and registries  Claude only   a Claude Code session
+    agent    Claude and the web     Claude only   a Claude Code session
     check    none                   none          tests, types and lint
 
-"Network" is never open. The container sits on an internal Docker network with no route out, and
-the only thing it can reach is a small proxy (docker/proxy.py) that allows a fixed list of hosts.
+No container has a route out of its own. A setup or agent container sits on an internal Docker
+network, where it can reach only a small proxy. The proxy decides what is let through: a fixed
+list of hosts, or any public site when the settings say so (see network.py). A check has nothing
+but its own localhost, where the project's app can run beside a browser.
 """
 
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import stat
@@ -34,6 +37,17 @@ from .state import write_atomic
 # Runs a read-only command where the session is, and returns its output.
 Look = Callable[[list[str]], str]
 
+# How long a session may go on after its answer. A background command it had started once kept a
+# container for 39 minutes.
+ANSWERED_SECONDS = 20.0
+
+# Playwright's own way of saying which proxy to use. Without the second one it also sends
+# localhost, where the app runs, through the proxy.
+BROWSER_PROXY = {
+    "PLAYWRIGHT_MCP_PROXY_SERVER": "http://proxy:8888",
+    "PLAYWRIGHT_MCP_PROXY_BYPASS": "localhost,127.0.0.1,[::1]",
+}
+
 
 @dataclass
 class Output:
@@ -44,7 +58,7 @@ class Output:
 
 class Sandbox(Protocol):
     def setup(self, script: str, log: Path) -> Output: ...
-    def check(self, script: str, log: Path) -> Output: ...
+    def check(self, script: str, log: Path, *, work: Path | None = None) -> Output: ...
     def agent(
         self, args: list[str], prompt: str, log: Path, *, writable: bool, minutes: float
     ) -> Output: ...
@@ -64,6 +78,28 @@ def read_untrusted(path: Path, limit: int) -> str:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(f"{path} is not a regular file")
         return f.read(limit).decode("utf-8", errors="replace")
+
+
+class Answered:
+    """Follows a session's output, to tell when it has given its answer."""
+
+    def __init__(self, log: Path):
+        self.log, self.offset, self.yes = log, 0, False
+
+    def __call__(self) -> bool:
+        with self.log.open("rb") as f:
+            f.seek(self.offset)
+            for line in f:
+                if not line.endswith(b"\n"):
+                    break  # still being written
+                self.offset += len(line)
+                if not line.startswith(b"{"):
+                    continue
+                with contextlib.suppress(ValueError):
+                    kind = json.loads(line).get("type")
+                    # A background command that ends can wake the session for another turn.
+                    self.yes = kind == "result" or (self.yes and kind not in {"assistant", "user"})
+        return self.yes
 
 
 class DockerSandbox:
@@ -103,10 +139,12 @@ class DockerSandbox:
             ["bash", "-c", script], log, kind="setup", minutes=self.cfg.gate_timeout_minutes
         )
 
-    def check(self, script: str, log: Path) -> Output:
+    def check(self, script: str, log: Path, *, work: Path | None = None) -> Output:
+        """Run a check in the project, or in the copy of it at `work`."""
         return self._run(
-            ["bash", "-c", script], log, kind="check", minutes=self.cfg.gate_timeout_minutes
-        )
+            ["bash", "-c", script], log, kind="check", minutes=self.cfg.gate_timeout_minutes,
+            work=work,
+        )  # fmt: skip
 
     def agent(
         self, args: list[str], prompt: str, log: Path, *, writable: bool, minutes: float
@@ -126,6 +164,7 @@ class DockerSandbox:
         prompt: str = "",
         writable: bool = True,
         questions: bool = False,
+        work: Path | None = None,
     ) -> Output:
         name = f"{self.prefix}.{uuid.uuid4().hex[:8]}"
         mode = "rw" if writable else "ro"
@@ -138,12 +177,14 @@ class DockerSandbox:
             "--user", f"{os.getuid()}:{os.getgid()}",
             "--tmpfs", "/tmp:exec,mode=1777", "--tmpfs", "/home/agent:exec,mode=1777",
             "-e", "HOME=/home/agent",
-            "-v", f"{self.run_dir / 'work'}:/work:{mode}",
+            "-v", f"{work or self.run_dir / 'work'}:/work:{mode}",
             *mount_args(self.run_dir, kind, writable=writable),
             "-w", "/work",
         ]  # fmt: skip
         if kind == "agent":
             cmd += ["-v", f"{self.run_dir / 'shared'}:/shared:ro"]
+            for key, value in BROWSER_PROXY.items():
+                cmd += ["-e", f"{key}={value}"]
         if questions:
             client = self.run_dir / "scout"  # a copy, since installing may drop the execute bit
             client.write_text(resources.files(__package__).joinpath("docker/scout.py").read_text())
@@ -173,7 +214,9 @@ class DockerSandbox:
                     p.stdin.write(prompt.encode())
                 with contextlib.suppress(BrokenPipeError):
                     p.stdin.close()
-                timed_out = self._wait(p, name, minutes * 60)
+                answered = Answered(log) if kind == "agent" else None
+                timed_out = self._wait(p, name, minutes * 60, answered)
+                cut_short = p.poll() is None and not timed_out
             finally:
                 if p.poll() is None:
                     docker("rm", "-f", name, check=False)
@@ -183,7 +226,8 @@ class DockerSandbox:
         text = tail(log)
         if errors.stat().st_size:
             text += "\n" + tail(errors)
-        return Output(p.returncode, text, timed_out)
+        # A session that was stopped after its answer did not fail.
+        return Output(0 if cut_short else p.returncode, text, timed_out)
 
     def _answer_questions(self, p: subprocess.Popen[bytes], name: str) -> None:
         """Serve the `scout` command while the session runs, one question at a time."""
@@ -214,9 +258,19 @@ class DockerSandbox:
                 write_atomic(self.run_dir / "answers" / path.name, answer)
             time.sleep(0.3)
 
-    def _wait(self, p: subprocess.Popen[bytes], name: str, seconds: float) -> bool:
-        """Wait for the process, freezing it during standby. Frozen time does not count."""
+    def _wait(
+        self,
+        p: subprocess.Popen[bytes],
+        name: str,
+        seconds: float,
+        answered: Answered | None = None,
+    ) -> bool:
+        """Wait for the process, freezing it during standby. Frozen time does not count.
+
+        Returns whether it ran out of time. It may also still run because it has `answered`.
+        """
         used, last, frozen = 0.0, time.monotonic(), False
+        since: float | None = None  # when the answer came
         while True:
             try:
                 p.wait(timeout=2)
@@ -230,5 +284,11 @@ class DockerSandbox:
                 elif not frozen:
                     used += now - last
                 last = now
+                if answered and answered():
+                    since = used if since is None else since
+                    if used - since >= ANSWERED_SECONDS:
+                        return False
+                else:
+                    since = None
                 if used > seconds:
-                    return True
+                    return since is None  # an answer that did come still counts
