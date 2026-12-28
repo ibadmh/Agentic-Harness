@@ -110,6 +110,7 @@ class RunState:
     setup_hash: str = ""
     parent: str = ""  # the parent run's id, when this run is a child that builds one task
     budget_usd: float = 0.0  # replaces the setting when a person or the parent sets it
+    children_usd: dict[str, float] = field(default_factory=dict)  # part of spend_usd, by task
     plan_used: dict[str, float] = field(default_factory=dict)  # share of each usage window, 0 to 1
     reviewed_commit: str = ""  # the last commit a review has seen
     findings: list[Finding] = field(default_factory=list)
