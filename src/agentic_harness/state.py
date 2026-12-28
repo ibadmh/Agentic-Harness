@@ -8,7 +8,7 @@ A run is a folder:
     progress.md     one entry per finished task, read by later sessions
     events.jsonl    a log of everything that happened
     git/  work/     the repo: history and files are kept apart (see repo.py)
-    deps/           installed packages, kept between containers
+    packages/       installed packages, one folder per set of manifests (see deps.py)
     shared/         files the harness gives every session to read, such as the diff
     children/       one folder like this one per task that is built beside others
     packets/ logs/  exactly what each session was shown and what each check printed

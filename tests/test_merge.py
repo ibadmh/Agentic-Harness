@@ -8,6 +8,7 @@ from conftest import CONFIG, FakeAgent, LocalSandbox, task, write
 
 from agentic_harness import merge as merging
 from agentic_harness.config import parse
+from agentic_harness.deps import current, digest_of
 from agentic_harness.engine import Engine
 from agentic_harness.merge import clean_up, merge
 from agentic_harness.repo import Repo, git
@@ -382,7 +383,9 @@ def test_packages_follow_the_merged_manifest_and_go_back_with_it(parent):
     if not result.ok and "no such package" not in result.problem:
         pytest.fail(result.problem)
     assert not result.ok and unchanged(e, head)
-    assert installed == ["one\ntwo\n", "bad\none\ntwo\n", "one\ntwo\n"]
+    # The failed install touched only its own copy, so the old packages need no new install.
+    assert installed == ["one\ntwo\n", "bad\none\ntwo\n"]
+    assert e.run.state.setup_hash == current(e.run.dir) == digest_of(e.cfg, e.repo)
 
 
 # -- killed ------------------------------------------------------------------------------------
