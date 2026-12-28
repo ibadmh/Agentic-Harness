@@ -5,7 +5,7 @@ Three designs with hidden tests, to compare ways of building the same thing:
 | Design | What it is | Hidden checks | Use |
 |---|---|---|---|
 | `tally` | a small Python library and command line tool | 31 | a quick check |
-| `ledger` | a service that imports bank entries, with rounding and time zone rules | 17 | rules that are easy to get slightly wrong |
+| `ledger` | a service that imports bank entries, with rounding and time zone rules | 33 | rules that are easy to get slightly wrong |
 | `notes` | a small web app with sign-in, search, sharing and a browser interface | 37, of which 11 in a real browser | the main benchmark |
 
 And three ways of building them: `v0.2` is this checkout, `v0.1` is the released commit `f77a482`, and `claude` is one Claude Code session with the same design.
