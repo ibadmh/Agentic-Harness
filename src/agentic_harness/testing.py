@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from . import cases, deps
 from .claude import Answer
 from .context import task_packet
-from .gate import acceptance_commands
+from .gate import passes
 from .sandbox import read_untrusted
 from .sessions import STR, ask, object_schema
 from .state import Task
@@ -126,14 +126,10 @@ def never_failed(e: Engine, task: Task, name: str) -> str:
     empty or skipped test beside another that fails, and it cannot tell why a command failed: a
     syntax error in the test counts as a failure too.
     """
-    commands = acceptance_commands(e.cfg, task)
-    if not commands:
+    ran = e.gate.try_tests(task, name)
+    if not ran:
         return f"No test command runs {', '.join(task.acceptance)}."
-    passed = []
-    for i, command in enumerate(commands):
-        out = e.sandbox.check(command, e.run.dir / "logs" / f"{name}-accept{i}.log")
-        if out.code == 0 and not out.timed_out:
-            passed.append(f"`{command}`")
+    passed = [f"`{command}`" for command, out in ran if passes(out)]
     return f"These tests passed before the code was written: {', '.join(passed)}" if passed else ""
 
 
