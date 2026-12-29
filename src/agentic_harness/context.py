@@ -85,6 +85,14 @@ def dependencies(run: Run, task: Task) -> str:
     return json.dumps(items, indent=1) if items else ""
 
 
+def writes_own_tests(cfg: Config, task: Task) -> bool:
+    """Without a tester the builder writes the task's tests, and may change them until it is done.
+
+    They are committed earlier only when an older test is in dispute. From then on they are fixed.
+    """
+    return cfg.roles["tester"].provider == "none" and not task.tests_ready
+
+
 def task_packet(
     kind: str,
     cfg: Config,
@@ -96,6 +104,7 @@ def task_packet(
     has_scout = cfg.roles["scout"].provider != "none"
     instructions = template(
         kind,
+        tests=template("tests_own" if writes_own_tests(cfg, task) else "tests_given"),
         acceptance=", ".join(task.acceptance),
         commands=commands(cfg, run, task),
         network=network(cfg),

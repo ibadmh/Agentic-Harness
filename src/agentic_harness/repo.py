@@ -201,6 +201,10 @@ class Repo:
             else:
                 self._delete(path)
 
+    def load(self, tree: str) -> None:
+        """Make the index and the clean folder exactly a saved tree, on top of the last commit."""
+        self._git("read-tree", "--reset", "-u", tree)
+
     def _delete(self, path: str) -> None:
         """Delete a file in work/, but never through a link: that would reach the host's files."""
         folders = [self.work / p for p in PurePosixPath(path).parents if p.name]

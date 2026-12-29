@@ -36,6 +36,8 @@ def write_tests(e: Engine, task: Task, objection: str = "") -> str:
     is recorded for the reviewer and the person. A correction (`objection`) that leaves no usable
     files is not sent back, since the tests it was meant to correct are still there.
     """
+    # Without a tester only corrections come here, from builders that object to an older test.
+    who = "tester" if e.cfg.roles["tester"].provider != "none" else "escalation"
     told = {"files"} if objection else set()
     event = "tests_never_failed"
     problem, doubt, first = objection, "", None
@@ -43,7 +45,7 @@ def write_tests(e: Engine, task: Task, objection: str = "") -> str:
         name = f"{task.id}-tests-{n}"
         if objection:
             name = f"{task.id}-tests-fix" + (f"-{n}" if n > 1 else "")
-        answer = ask(e, "tester", tester_prompt(e, task, problem), TESTS_SCHEMA, name)
+        answer = ask(e, who, tester_prompt(e, task, problem), TESTS_SCHEMA, name)
         kind, fault = check_files(e, task, answer)
         if fault and first:
             e.repo.discard()
@@ -97,6 +99,11 @@ def check_files(e: Engine, task: Task, answer: Answer) -> tuple[str, str]:
     e.repo.tidy()  # what a .gitignore of the tester's own was hiding shows up only now
     if answer.data is None:
         return "files", answer.problem or "the session ended without an answer"
+    return unusable(e, task, wanted)
+
+
+def unusable(e: Engine, task: Task, wanted: list[str]) -> tuple[str, str]:
+    """What is wrong with these staged test files. Returns the kind of fault and the fault."""
     # A link could be pointed elsewhere later, and git would never commit an ignored file.
     staged = set(e.repo.files())
     missing = [f for f in wanted if f not in staged or (e.repo.work / f).is_symlink()]

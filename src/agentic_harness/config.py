@@ -115,7 +115,9 @@ def parse(project: str, machine: str = "") -> Config:
             raise ConfigError(f"roles.{role.name}: unknown provider {role.provider!r}")
         if role.name == "writer" and role.provider == "ollama":
             raise ConfigError("roles.writer: use 'claude' or 'none'")
-        if role.name not in {"scout", "writer"} and role.provider != "claude":
+        if role.name == "tester" and role.provider == "ollama":
+            raise ConfigError("roles.tester: use 'claude' or 'none'")
+        if role.name not in {"scout", "writer", "tester"} and role.provider != "claude":
             raise ConfigError(f"roles.{role.name}: only provider 'claude' works here")
         if role.name == "scout" and role.provider == "claude":
             raise ConfigError("roles.scout: use 'ollama' or 'none'")

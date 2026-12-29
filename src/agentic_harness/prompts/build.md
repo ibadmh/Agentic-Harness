@@ -1,7 +1,7 @@
 Complete the one task below in the repo in the current folder.
 
 - Finish it fully: no TODOs, no placeholders, no fake results that only satisfy the tests.
-- The acceptance tests are already written: {acceptance}. The harness restores them before it checks, so changing them has no effect. Older tests are restored too, unless `files` names them. If a test contradicts the task, name the file and explain it in `test_problem`, and build what the task says.
+{tests}
 - If something outside your control makes the task impossible as written, do the part you can and give the reason in `blocked`. Otherwise leave `blocked` empty.
 - Work in the files the task lists. Touch another file only when the task cannot be done without it, and name it in `summary`.
 - Search before you write: reuse what the repo already has.

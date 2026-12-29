@@ -11,7 +11,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from . import alerts, deps, testing
-from .context import shorten_log, task_packet
+from .context import shorten_log, task_packet, writes_own_tests
 from .repo import GitError
 from .scout import LOG_CHARS
 from .sessions import STR, Paused, ask, describe_failure, object_schema
@@ -35,7 +35,7 @@ def do_task(e: Engine, task: Task) -> None:
     # A task that was given up may have left packages that the committed files do not ask for.
     if problem := deps.install(e.cfg, e.run, e.repo, e.sandbox):
         raise Paused(problem)
-    if not task.tests_ready:
+    if not task.tests_ready and not writes_own_tests(e.cfg, task):
         problem = testing.write_tests(e, task)
         if problem:
             return give_up(e, task, f"no usable acceptance tests: {problem}")
@@ -129,9 +129,21 @@ def check(e: Engine, task: Task, label: str) -> tuple[list[str], dict[str, Any]]
     if problem:
         return [], {"checks": ["setup"], "timed_out": False, "report": problem}
     changed = e.repo.stage()
+    own = writes_own_tests(e.cfg, task)
+    if own and (fault := testing.unusable(e, task, task.acceptance)[1]):
+        return changed, {"checks": ["tests"], "timed_out": False, "report": fault}
     verdict = e.gate.check(task, label, changed)
     e.repo.tidy()
     if verdict.passed:
+        fault = prove(e, task, label) if own else ""
+        if fault and not any(h.get("unproven") for h in task.history):
+            return changed, {
+                "checks": ["proof"], "timed_out": False, "unproven": True,
+                "report": f"Every check passed, but: {fault}\n{testing.REPAIR}",
+            }  # fmt: skip
+        if fault:  # sent back once already; the feature may have existed before
+            task.note = fault
+            e.run.event("tests_never_failed", id=task.id, why=fault)
         return changed, {}
     return changed, {
         "checks": verdict.names(),
@@ -140,11 +152,24 @@ def check(e: Engine, task: Task, label: str) -> tuple[list[str], dict[str, Any]]
     }
 
 
+def prove(e: Engine, task: Task, label: str) -> str:
+    """Run the builder's own tests alone on the code from before the task, where they must fail.
+
+    Returns which did not. The work is staged again afterwards, exactly as the gate saw it.
+    """
+    tree, _ = e.repo.set_aside()
+    e.repo.put_back(task.acceptance, tree)
+    fault = testing.never_failed(e, task, f"{label}-before")
+    e.repo.discard()
+    e.repo.load(tree)
+    return fault
+
+
 def finish(e: Engine, task: Task, changed: list[str], summary: str, problem: str) -> None:
     summary = summary or f"({problem}; checks passed)"
     hidden = e.repo.ignored_new(e.ignored)
     task.commit = e.repo.commit(f"{task.id}: {task.title}\n\n{summary}")
-    task.status, task.blocked = DONE, ""
+    task.status, task.blocked, task.tests_ready = DONE, "", True
     outside = [f for f in changed if f not in task.files and f not in task.acceptance]
     # The note may already say that the tests were never seen to fail.
     notes = [task.note, f"Also changed: {', '.join(outside)}" if outside else ""]
@@ -210,8 +235,9 @@ def set_aside(e: Engine) -> tuple[str, list[str]]:
 def bring_back(e: Engine, task: Task) -> str:
     """Put the last attempt's files back. Returns a line for the builder if that fails."""
     tree, changed = last(task).get("saved") or ("", [])
+    fixed = [] if writes_own_tests(e.cfg, task) else task.acceptance
     try:
-        e.repo.bring_back((tree, changed), keep=task.acceptance + task.borrowed)
+        e.repo.bring_back((tree, changed), keep=fixed + task.borrowed)
         return ""
     except (GitError, OSError):
         e.repo.discard()
@@ -262,6 +288,8 @@ def correct_tests(e: Engine, task: Task, failure: str) -> str:
             "too, but only where they forbid something this task asks for. Keep everything else "
             f"they check.\n\n{objection}"
         )
+    if writes_own_tests(e.cfg, task):
+        fix_own_tests(e, task)
     before = e.repo.head()
     problem = testing.write_tests(e, task, objection)
     task.tests_corrected, e.undone = True, set()
@@ -274,6 +302,23 @@ def correct_tests(e: Engine, task: Task, failure: str) -> str:
     entry["recheck"] = shorten_log(report, REPORT_CHARS)
     e.run.save()
     return bring_back(e, task) + report
+
+
+def fix_own_tests(e: Engine, task: Task) -> None:
+    """Commit the tests the builder wrote itself, so that a dispute is about the older ones only.
+
+    Unusable ones stay in the folder, and the session that corrects the older tests writes them.
+    """
+    tree, changed = last(task).get("saved") or ("", [])
+    try:
+        e.repo.bring_back((tree, [p for p in changed if p in task.acceptance]), keep=[])
+    except (GitError, OSError):
+        return e.repo.discard()
+    e.repo.stage()
+    if not testing.unusable(e, task, task.acceptance)[1]:
+        e.repo.commit(f"{task.id}: acceptance tests\n\n{task.title}")
+        task.tests_ready = True
+        e.run.save()
 
 
 def named(complaint: str, paths: set[str]) -> set[str]:
