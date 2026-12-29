@@ -456,6 +456,9 @@ def test_only_the_builder_leads_writers(tmp_path):
         assert ("Agent" in seen[role][seen[role].index("--tools") + 1]) == (
             "--agents" in seen[role]
         )
+        # A lead that could leave its writers in the background would answer before they are done.
+        waits = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1" in seen[role][: seen[role].index("claude")]
+        assert waits == ("--agents" in seen[role])
     (writer,) = json.loads(seen["builder"][seen["builder"].index("--agents") + 1]).values()
     assert (writer["model"], writer["maxTurns"]) == ("small", 7) and "Agent" not in writer["tools"]
     # It is off unless a project turns it on, and then the builder is told how to lead.

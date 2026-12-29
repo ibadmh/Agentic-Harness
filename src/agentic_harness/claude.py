@@ -20,6 +20,9 @@ WEB = ",WebSearch,WebFetch"
 WEB_ROLES = {"planner", "tester", "builder", "escalation"}
 LEADS = {"builder", "escalation"}  # may hand the typing to writers
 BUILT_IN = "Agent(general-purpose),Agent(Explore),Agent(Plan)"  # these would use the lead's model
+# A lead waits for its writers. Seen on `tally`: it started them in the background and gave its
+# answer twice before their files were there.
+IN_FRONT = ("env", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1")
 
 # Dollars per million tokens: input, cache read, output. The first name found in the model's id
 # counts. From https://platform.claude.com/docs/en/about-claude/pricing on 2026-12-27.
@@ -145,7 +148,7 @@ class ClaudeCode:
         if role.effort:
             args += ["--effort", role.effort]
         if leads:
-            args += ["--agents", writers(leads), "--disallowedTools", BUILT_IN]
+            args = [*IN_FRONT, *args, "--agents", writers(leads), "--disallowedTools", BUILT_IN]
         out = self.sandbox.agent(
             args, prompt, log, writable=writable, minutes=role.timeout_minutes,
             **({"keep": session.folder} if session else {}),

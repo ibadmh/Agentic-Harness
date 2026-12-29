@@ -52,7 +52,7 @@ timeout_minutes = 10
 [roles.writer]      # types what the builder specifies, several at a time; subagents of its session
 provider = "none"   # "claude" turns it on
 model = "claude-haiku-5-5"
-effort = "medium"
+effort = "low"      # the lead has done the thinking
 max_turns = 40
 timeout_minutes = 0 # they end with the session that started them
 
