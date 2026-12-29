@@ -37,6 +37,8 @@ PRICES = (
     ("haiku", 1.0, 0.1, 5.0),
     ("", 10.0, 1.0, 50.0),  # unknown: the dearest, so that a limit is met early and not late
 )
+Used = tuple[float, int, int, int]  # dollars; new, cache and output tokens
+NOTHING: Used = (0.0, 0, 0, 0)
 WRITE_5M, WRITE_1H = 1.25, 2.0  # writing to the cache, as a multiple of the input price
 
 
@@ -74,12 +76,25 @@ class Answer:
     context_window: int = 0  # 0 when Claude Code did not say
     label: str = ""  # the name of its packet and log; `sessions.ask` fills this and `seconds`
     seconds: float = 0.0
+    session: str = ""  # the id to go on with, when its transcript was kept
+    session_used: Used = NOTHING  # by that session since it first started
+
+
+@dataclass
+class Session:
+    """A session whose transcript is kept in `folder`, so that a later one can go on from it."""
+
+    id: str
+    folder: Path
+    prompt: str = ""  # what to tell the session when it goes on; empty starts it
+    used: Used = NOTHING  # by the session so far
 
 
 class Agent(Protocol):
     def ask(
-        self, role: Role, prompt: str, schema: dict[str, Any], log: Path, *, writable: bool
-    ) -> Answer: ...
+        self, role: Role, prompt: str, schema: dict[str, Any], log: Path, *, writable: bool,
+        session: Session | None = None,
+    ) -> Answer: ...  # fmt: skip
 
 
 class ClaudeCode:
@@ -97,8 +112,10 @@ class ClaudeCode:
         self.plan = plan  # signed in with a plan, which has usage windows; an API key has none
 
     def ask(
-        self, role: Role, prompt: str, schema: dict[str, Any], log: Path, *, writable: bool
-    ) -> Answer:
+        self, role: Role, prompt: str, schema: dict[str, Any], log: Path, *, writable: bool,
+        session: Session | None = None,
+    ) -> Answer:  # fmt: skip
+        used = session.used if session else NOTHING
         tools = WRITE if writable else READ_ONLY
         if role.name == "reviewer":
             tools += ",Bash"  # to run tests; its folders are mounted read-only
@@ -113,20 +130,26 @@ class ClaudeCode:
             "--json-schema", json.dumps(schema),
             "--model", role.model,
             "--max-turns", str(role.max_turns),
-            "--max-budget-usd", str(role.max_budget_usd),
+            "--max-budget-usd", str(role.max_budget_usd + used[0]),
             "--tools", tools,
             "--allowedTools", tools,
             "--permission-prompts", "none",
             # The repo being worked on may carry its own hooks and MCP servers. Do not run them.
             "--setting-sources", "user",
             "--strict-mcp-config",
-            "--no-session-persistence",
         ]  # fmt: skip
+        if session:
+            args += ["--resume" if session.prompt else "--session-id", session.id]
+        else:
+            args += ["--no-session-persistence"]
         if role.effort:
             args += ["--effort", role.effort]
         if leads:
             args += ["--agents", writers(leads), "--disallowedTools", BUILT_IN]
-        out = self.sandbox.agent(args, prompt, log, writable=writable, minutes=role.timeout_minutes)
+        out = self.sandbox.agent(
+            args, prompt, log, writable=writable, minutes=role.timeout_minutes,
+            **({"keep": session.folder} if session else {}),
+        )  # fmt: skip
         # Read the log itself: `out.text` is only its end, and a plan can be longer than that.
         lines = read_lines(log)
         if last := next((x for x in reversed(lines) if _result(x)), ""):
@@ -136,7 +159,7 @@ class ClaudeCode:
         except UsageLimit as e:
             raise UsageLimit(str(e), _number(plan_usage(lines).get("resetsAt"))) from e
         return replace(
-            measure(lines), data=answer.data, problem=answer.problem, outcome=answer.outcome
+            measure(lines, used), data=answer.data, problem=answer.problem, outcome=answer.outcome
         )
 
 
@@ -214,7 +237,7 @@ def _prompt(usage: dict[str, Any]) -> tuple[float, float, float]:
     )
 
 
-def measure(lines: list[str]) -> Answer:
+def measure(lines: list[str], before: Used = NOTHING) -> Answer:
     """What a session used, from its stream, so that a killed one is counted as well.
 
     A `result` line has the exact cost so far. Messages after the last one are estimated from
@@ -222,6 +245,8 @@ def measure(lines: list[str]) -> Answer:
     low: `output_tokens` is often only a placeholder there, and the message being written when
     the session ended is missing, as are the calls that Claude Code's own web search makes.
     On 197 real sessions it came to two thirds of the true cost.
+
+    `before` is what a session that goes on had used already: Claude Code counts that in again.
     """
     total = Answer(None, estimated=True)
     counted: set[str] = set()
@@ -250,7 +275,8 @@ def measure(lines: list[str]) -> Answer:
             continue
         # Cost and `modelUsage` cover the whole session, `num_turns` only the part since the last
         # result: a background command that ends can wake the session for another round.
-        total.cost_usd, total.estimated = _number(data.get("total_cost_usd")), False
+        cost = _number(data.get("total_cost_usd"))
+        total.cost_usd, total.estimated = max(cost - before[0], 0.0), False
         total.turns += int(_number(data.get("num_turns")))
         if models := {k: _table(v) for k, v in _table(data.get("modelUsage")).items()}:
             used = list(models.values())
@@ -260,6 +286,9 @@ def measure(lines: list[str]) -> Answer:
                 sum(_number(u.get("cacheCreationInputTokens")) for u in used)
                 + sum(_number(u.get("cacheReadInputTokens")) for u in used)
             )
+            total.input_tokens = max(total.input_tokens - before[1], 0)
+            total.cache_tokens = max(total.cache_tokens - before[2], 0)
+            total.output_tokens = max(total.output_tokens - before[3], 0)
         else:
             add_tokens()
         for name, used_by in models.items():

@@ -87,7 +87,8 @@ def settings_for(name: str, way: str, args: argparse.Namespace) -> str:
         # This script does the stopping, so that every way is stopped at the same point.
         lines += [f"workers = {args.workers}", "pause_at_usage = 1.0"]
     if way == "v0.3":
-        lines += [f"task_lines = {TASK_LINES}", "", "[roles.tester]", 'provider = "none"']
+        lines += [f"task_lines = {TASK_LINES}", "resume_below = 150000"]
+        lines += ["", "[roles.tester]", 'provider = "none"']
     if way in {"v0.3", *SINGLE}:
         lines += ["", "[roles.builder]", f"model = {json.dumps(args.model)}"]
         lines += [f"effort = {json.dumps(parse('').roles['escalation'].effort)}"]

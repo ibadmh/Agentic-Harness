@@ -35,6 +35,10 @@ from .state import write_atomic
 # Runs a read-only command where the session is, and returns its output.
 Look = Callable[[list[str]], str]
 
+# Puts the transcripts of a kept session where Claude Code looks for them. Nothing else of its
+# home outlives the container, so a session cannot leave settings or hooks for the next one.
+KEEP = 'mkdir -p ~/.claude && ln -s /session ~/.claude/projects && exec "$@"'
+
 # How long a session may go on after its answer. A background command it had started once kept a
 # container for 39 minutes.
 ANSWERED_SECONDS = 20.0
@@ -58,8 +62,9 @@ class Sandbox(Protocol):
     def setup(self, script: str, log: Path) -> Output: ...
     def check(self, script: str, log: Path, *, work: Path | None = None) -> Output: ...
     def agent(
-        self, args: list[str], prompt: str, log: Path, *, writable: bool, minutes: float
-    ) -> Output: ...
+        self, args: list[str], prompt: str, log: Path, *, writable: bool, minutes: float,
+        keep: Path | None = None,
+    ) -> Output: ...  # fmt: skip
 
 
 def tail(path: Path, limit: int = 200_000) -> str:
@@ -145,11 +150,15 @@ class DockerSandbox:
         )  # fmt: skip
 
     def agent(
-        self, args: list[str], prompt: str, log: Path, *, writable: bool, minutes: float
-    ) -> Output:
+        self, args: list[str], prompt: str, log: Path, *, writable: bool, minutes: float,
+        keep: Path | None = None,
+    ) -> Output:  # fmt: skip
+        """Run a session. Its transcript stays in the folder `keep`, for a later one to go on."""
+        if keep:
+            args = ["sh", "-c", KEEP, "sh", *args]
         out = self._run(
             args, log, kind="agent", minutes=minutes, prompt=prompt, writable=writable,
-            questions=writable and self.on_question is not None,
+            questions=writable and self.on_question is not None, keep=keep,
         )  # fmt: skip
         if out.code != 0:
             self.network.check()  # it may have failed only because Claude was out of reach
@@ -166,6 +175,7 @@ class DockerSandbox:
         writable: bool = True,
         questions: bool = False,
         work: Path | None = None,
+        keep: Path | None = None,
     ) -> Output:
         name = f"{self.prefix}.{uuid.uuid4().hex[:8]}"
         mode = "rw" if writable else "ro"
@@ -186,6 +196,8 @@ class DockerSandbox:
             cmd += ["-v", f"{self.run_dir / 'shared'}:/shared:ro"]
             for key, value in BROWSER_PROXY.items():
                 cmd += ["-e", f"{key}={value}"]
+        if keep:
+            cmd += ["-v", f"{keep}:/session:rw"]
         if questions:
             client = self.run_dir / "scout"  # a copy, since installing may drop the execute bit
             client.write_text(resources.files(__package__).joinpath("docker/scout.py").read_text())

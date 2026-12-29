@@ -4,13 +4,22 @@ import json
 import subprocess
 import sys
 import time
+from functools import partial
 from pathlib import Path
 
 import pytest
 from conftest import CONFIG, task, write
 
 from agentic_harness import sessions
-from agentic_harness.claude import Answer, ClaudeCode, NeedsPerson, Outage, UsageLimit, measure
+from agentic_harness.claude import (
+    Answer,
+    ClaudeCode,
+    NeedsPerson,
+    Outage,
+    Session,
+    UsageLimit,
+    measure,
+)
 from agentic_harness.config import ConfigError, parse
 from agentic_harness.context import FAILURE_CHARS, task_packet
 from agentic_harness.sandbox import Output
@@ -496,3 +505,141 @@ def test_failed_sign_in_and_limits_still_reach_the_caller(make):
         ask(engine, "builder", "p", {}, "one")
     outcomes = [s["outcome"] for s in events(engine, "session")]
     assert outcomes == ["outage", "usage_limit", "no_answer"]
+
+
+# -- going on with the same session ----------------------------------------------------------------
+
+
+KEEP = CONFIG + "[limits]\nresume_below = 1000\n"
+
+
+def answered(context, **data):
+    whole = {"summary": "ok", "test_problem": "", "blocked": "", **data}
+    return Answer(whole, "", 1.0, context_tokens=context)
+
+
+def failing_then(make, context, config=KEEP):
+    """A task whose first build is wrong and whose second is right. Returns the fake agent."""
+    engine, agent = make(task("a"), config=config)
+    agent.then("tester", write(test_a="from a import x\n\n\ndef test_a():\n    assert x == 1\n"))
+    agent.then("builder", lambda w: (write(a="x = 2\n")(w), answered(context))[1])
+    agent.then("builder", write(a="x = 1\n")).then("reviewer", lambda _: None)
+    engine.execute()
+    assert engine.run.state.tasks[0].status == "done"
+    return agent
+
+
+def test_a_retry_goes_on_with_the_builders_session(make):
+    agent = failing_then(make, 900)
+    tester, first, second, reviewer = agent.sessions
+    assert tester is None and reviewer is None
+    assert not first.prompt and (second.id, second.folder) == (first.id, first.folder)
+    assert (first.used, second.used) == ((0.0, 0, 0, 0), (1.0, 0, 0, 0))
+    prompt = agent.prompts[2][1]
+    assert prompt == second.prompt and "test_a.py" in prompt and "assert 2 == 1" in prompt
+    assert "Build a thing" not in prompt and "<task>" not in prompt
+
+
+@pytest.mark.parametrize("context", [0, 1000])  # not known, or too full
+def test_a_full_context_starts_afresh(make, context):
+    agent = failing_then(make, context)
+    _, first, second, _ = agent.sessions
+    assert first.id != second.id and not second.prompt
+    assert "<task>" in agent.prompts[2][1]
+
+
+def test_sessions_are_not_kept_unless_asked(make):
+    assert failing_then(make, 900, CONFIG).sessions == [None] * 4
+
+
+def test_a_lost_transcript_starts_afresh(make):
+    engine, agent = make(task("a"), config=KEEP)
+    agent.then("tester", write(test_a="from a import x\n\n\ndef test_a():\n    assert x == 1\n"))
+
+    def lose(work):
+        write(a="x = 2\n")(work)
+        for path in engine.run.dir.glob("sessions/a/*/*.jsonl"):
+            path.unlink()
+        return answered(900)
+
+    agent.then("builder", lose)
+    agent.then("builder", write(a="x = 1\n")).then("reviewer", lambda _: None)
+    engine.execute()
+    assert not agent.sessions[2].prompt and "<task>" in agent.prompts[2][1]
+
+
+def test_the_strongest_model_judges_afresh(make):
+    engine, agent = make(task("a"), config=KEEP + "retries = 0\n")
+    agent.then("tester", write(test_a="from a import x\n\n\ndef test_a():\n    assert x == 1\n"))
+    agent.then("builder", lambda w: (write(a="x = 2\n")(w), answered(900))[1])
+    agent.then("escalation", write(a="x = 1\n")).then("reviewer", lambda _: None)
+    engine.execute()
+    assert agent.sessions[2] is None and "<task>" in agent.prompts[2][1]
+
+
+def test_a_continued_session_that_breaks_off_starts_afresh(make, tmp_path):
+    """Its transcript may end anywhere, and an id cannot be used for a second new session."""
+    engine, _ = make(task("a"))
+    seen = []
+
+    class Broken:
+        plan = True
+
+        def ask(self, role, prompt, schema, log, *, writable, session=None):
+            seen.append((prompt, session))
+            log.write_text("")
+            if len(seen) < 3:
+                raise Outage("the network is down")
+            return answered(5)
+
+    engine.agent = Broken()
+    start = Session("one", tmp_path, "only the failure")
+    answer = sessions.ask(engine, "builder", "everything", {}, "a-2-builder", start)
+    assert [p for p, _ in seen] == ["only the failure", "everything", "everything"]
+    ids = [s.id for _, s in seen]
+    assert ids[0] == "one" and len(set(ids)) == 3 and answer.session == ids[2]
+    assert (engine.run.dir / "packets" / "a-2-builder.2.md").read_text() == "everything"
+
+
+def test_what_claude_code_is_told_about_a_session(tmp_path):
+    told = []
+
+    class Container:
+        def agent(self, args, prompt, log, *, writable, minutes, keep=None):
+            told.append((args, keep))
+            log.write_text(ended(0.1))
+            return Output(0, "")
+
+    role = parse("").roles["builder"]
+    ask = partial(ClaudeCode(Container()).ask, role, "p", {}, tmp_path / "log", writable=True)
+    ask()
+    ask(session=Session("id-1", tmp_path))
+    ask(session=Session("id-1", tmp_path, "go on"))
+    none, new, on = [args for args, _ in told]
+    assert "--no-session-persistence" in none and "--resume" not in none
+    assert new[new.index("--session-id") + 1] == "id-1" and "--resume" not in new
+    assert on[on.index("--resume") + 1] == "id-1" and "--session-id" not in on
+    assert "--no-session-persistence" not in new + on
+    assert [keep for _, keep in told] == [None, tmp_path, tmp_path]
+
+
+def test_what_a_session_used_before_is_not_counted_again(tmp_path):
+    """Seen with Claude Code 2.1.358: a resumed session reports its cost since it first started."""
+    told = []
+
+    class Container:
+        def agent(self, args, prompt, log, *, writable, minutes, keep=None):
+            told.append(args)
+            log.write_text(said("m", input_tokens=7) + "\n" + ended(0.75))
+            return Output(0, "")
+
+    role = parse("").roles["builder"]
+    session = Session("id-1", tmp_path, "go on", (0.5, 4, 1000, 450))
+    ask = ClaudeCode(Container()).ask
+    answer = ask(role, "p", {}, tmp_path / "log", writable=True, session=session)
+    assert answer.cost_usd == 0.25 and not answer.estimated
+    assert (answer.input_tokens, answer.cache_tokens, answer.output_tokens) == (6, 200, 50)
+    budget = float(told[0][told[0].index("--max-budget-usd") + 1])
+    assert budget == role.max_budget_usd + 0.5  # Claude Code compares it with the same total
+    killed = measure([said("m", input_tokens=1000)], session.used)
+    assert killed.cost_usd == pytest.approx(0.002)  # no total, so there is nothing to take off

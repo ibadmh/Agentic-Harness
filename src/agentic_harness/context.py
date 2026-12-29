@@ -127,6 +127,11 @@ def task_packet(
     )
 
 
+def repair_packet(failure: str) -> str:
+    """For a builder that goes on after a failed check. It still knows everything else."""
+    return packet(template("again"), [("previous_attempt_failed", failure)])
+
+
 def save_packet(run: Run, name: str, text: str) -> Path:
     path = run.dir / "packets" / f"{name}.md"
     write_atomic(path, text)

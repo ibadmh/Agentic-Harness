@@ -8,13 +8,14 @@ import json
 import math
 import re
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import usage
-from .claude import Answer, NeedsPerson, Outage, UsageLimit, measure, read_lines
+from .claude import Answer, NeedsPerson, Outage, Session, UsageLimit, Used, measure, read_lines
 from .context import FAILURE_CHARS, save_packet, shorten_log
 from .network import SandboxError
 from .sandbox import Look
@@ -45,8 +46,15 @@ def object_schema(**properties: Any) -> dict[str, Any]:
     }
 
 
-def ask(e: Engine, role: str, prompt: str, schema: dict[str, Any], name: str) -> Answer:
-    """One session, with waiting: for games to end, usage limits to reset, networks to heal."""
+def ask(
+    e: Engine, role: str, prompt: str, schema: dict[str, Any], name: str,
+    session: Session | None = None,
+) -> Answer:  # fmt: skip
+    """One session, with waiting: for games to end, usage limits to reset, networks to heal.
+
+    With a `session` that has a prompt, that earlier session goes on and gets only that prompt.
+    When it breaks off, a new one starts with the full `prompt`, as it does without one.
+    """
     writable = role in {"tester", "builder", "escalation"}
     waited, delay = 0.0, 60.0
     label, told = "", False
@@ -71,14 +79,21 @@ def ask(e: Engine, role: str, prompt: str, schema: dict[str, Any], name: str) ->
         told = False
         if not label:
             label = unused_label(e.run, name)
-            save_packet(e.run, label, prompt)
+            save_packet(e.run, label, session.prompt if session and session.prompt else prompt)
         e.run.event("ask", role=role, packet=label)
         e.asking = (role, label)
         log = e.run.dir / "logs" / f"{label}.json"
         start = time.monotonic()
         error: BaseException | None = None
         try:
-            answer = e.agent.ask(e.cfg.roles[role], prompt, schema, log, writable=writable)
+            kept: dict[str, Any] = {"session": session} if session else {}
+            text = session.prompt if session and session.prompt else prompt
+            answer = e.agent.ask(e.cfg.roles[role], text, schema, log, writable=writable, **kept)
+            if session:
+                now = (answer.cost_usd, answer.input_tokens, answer.cache_tokens,
+                       answer.output_tokens)  # fmt: skip
+                answer.session = session.id
+                answer.session_used = add(session.used, now)
         except BaseException as err:  # what it spent is in its log, even when it was interrupted
             error = err
             answer = measure(read_lines(log)) if log.is_file() else Answer(None)
@@ -92,6 +107,9 @@ def ask(e: Engine, role: str, prompt: str, schema: dict[str, Any], name: str) ->
         book(e, role, name, answer)
         if error is None:
             return answer
+        if session:  # its transcript may end anywhere, and an id cannot be used twice
+            label = "" if session.prompt else label
+            session = Session(str(uuid.uuid4()), session.folder)
         if answer.cost_usd or answer.context_tokens:
             label = ""  # keep this transcript; one that was refused at once is written over
 
@@ -115,6 +133,10 @@ def ask(e: Engine, role: str, prompt: str, schema: dict[str, Any], name: str) ->
             delay = min(delay * 2, 1800)
         else:
             raise error
+
+
+def add(a: Used, b: Used) -> Used:
+    return a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]
 
 
 def unused_label(run: Run, name: str) -> str:

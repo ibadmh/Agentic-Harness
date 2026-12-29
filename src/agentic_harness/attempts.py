@@ -7,11 +7,13 @@ there. So a restart loses nothing that was already known.
 from __future__ import annotations
 
 import re
+import uuid
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from . import alerts, deps, testing
-from .context import shorten_log, task_packet, writes_own_tests
+from .claude import Session
+from .context import repair_packet, shorten_log, task_packet, writes_own_tests
 from .repo import GitError
 from .scout import LOG_CHARS
 from .sessions import STR, Paused, ask, describe_failure, object_schema
@@ -22,6 +24,7 @@ if TYPE_CHECKING:
 
 BUILD_SCHEMA = object_schema(summary=STR, test_problem=STR, blocked=STR)
 REPORT_CHARS = 2000  # of each failure, kept in the history
+GONE = "The earlier files are gone. Start again from the last commit.\n\n"
 
 
 def do_task(e: Engine, task: Task) -> None:
@@ -76,7 +79,7 @@ def attempt(e: Engine, task: Task, role: str, failure: str) -> str:
     """
     label = f"{task.id}-{task.attempts + 1}-{role}"
     prompt = task_packet("build", e.cfg, e.run, e.repo, task, briefing(task, role, failure))
-    answer = ask(e, role, prompt, BUILD_SCHEMA, label)
+    answer = ask(e, role, prompt, BUILD_SCHEMA, label, kept_session(e, task, role, failure))
     label = answer.label or label  # after a second approval it is a new one, for the checks too
     task.attempts += 1
     e.run.save()
@@ -107,11 +110,38 @@ def attempt(e: Engine, task: Task, role: str, failure: str) -> str:
         "disputed": bool(complaint or older), "complaint": complaint,
         "undone": sorted(e.undone), "blocked": claim(data, "blocked"),
         "cost_usd": answer.cost_usd, "summary": summary, "saved": saved,
+        "session": answer.session, "session_used": answer.session_used,
+        "context": answer.context_tokens,
     })  # fmt: skip
     e.run.save()
     e.run.event("attempt_failed", id=task.id, attempt=task.attempts,
                 checks=",".join(failed["checks"]), timed_out=failed["timed_out"])  # fmt: skip
     return bring_back(e, task) + report
+
+
+def kept_session(e: Engine, task: Task, role: str, failure: str) -> Session | None:
+    """The builder's last session, to go on with, or a new one whose transcript is kept.
+
+    Going on saves reading everything again. But each further turn pays for the whole context,
+    and a full one makes mistakes, so beyond `resume_below` tokens a new session starts. The last
+    try by the strongest model never goes on: it has to judge the earlier approach.
+    """
+    if not e.cfg.resume_below or role != "builder":
+        return None
+    folder, entry = e.run.dir / "sessions" / task.id, last(task)
+    folder.mkdir(parents=True, exist_ok=True)
+    ident = str(entry.get("session") or "")
+    goes_on = (
+        entry.get("role") == role
+        and 0 < entry.get("context", 0) < e.cfg.resume_below
+        and not failure.startswith(GONE)
+        and ident
+        and any(folder.glob(f"*/{ident}.jsonl"))
+    )
+    if goes_on:
+        used = entry["session_used"]  # a list after a restart
+        return Session(ident, folder, repair_packet(failure), (used[0], used[1], used[2], used[3]))
+    return Session(str(uuid.uuid4()), folder)
 
 
 def claim(data: dict[str, Any], name: str) -> str:
@@ -241,7 +271,7 @@ def bring_back(e: Engine, task: Task) -> str:
         return ""
     except (GitError, OSError):
         e.repo.discard()
-        return "The earlier files are gone. Start again from the last commit.\n\n"
+        return GONE
 
 
 def resume(e: Engine, task: Task) -> str:

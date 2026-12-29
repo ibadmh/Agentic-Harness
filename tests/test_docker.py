@@ -269,3 +269,17 @@ def test_running_out_of_memory_is_named(box):
     assert box.check(f"exec {hungry}", log).code == 137
     out = box.check(app.wrap(with_app("python3 -m http.server 3000"), f"{hungry}; exit 1"), log)
     assert out.code == 137 and "OUT OF MEMORY" in out.text
+
+
+def test_only_the_transcript_of_a_kept_session_stays(box):
+    keep, log = box.run_dir / "sessions", box.run_dir / "log"
+    keep.mkdir()
+    first = "mkdir -p ~/.claude/projects/-work && echo said > ~/.claude/projects/-work/1.jsonl"
+    first += " && echo hook > ~/.claude/settings.json && echo made"
+    out = box.agent(["bash", "-c", first], "", log, writable=True, minutes=1, keep=keep)
+    assert "made" in out.text
+    second = "cat ~/.claude/projects/-work/1.jsonl; ls -A ~/.claude"
+    out = box.agent(["bash", "-c", second], "", log, writable=True, minutes=1, keep=keep)
+    assert out.text.split() == ["said", "projects"]
+    out = box.agent(["bash", "-c", "ls -A ~ /session"], "", log, writable=True, minutes=1)
+    assert "said" not in out.text and "projects" not in out.text

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from agentic_harness import alerts
-from agentic_harness.claude import Answer
+from agentic_harness.claude import Answer, Session
 from agentic_harness.config import parse
 from agentic_harness.engine import Engine
 from agentic_harness.repo import Repo, git
@@ -51,18 +51,23 @@ class FakeAgent:
         self.work = work
         self.script: list[tuple[str, Callable[[Path], object]]] = []
         self.prompts: list[tuple[str, str]] = []
+        self.sessions: list[Session | None] = []
 
     def then(self, role: str, act: Callable[[Path], object]) -> "FakeAgent":
         self.script.append((role, act))
         return self
 
-    def ask(self, role, prompt, schema, log, *, writable):  # type: ignore[no-untyped-def]
+    def ask(self, role, prompt, schema, log, *, writable, session=None):  # type: ignore[no-untyped-def]
         if role.name == "diagnoser" and [r for r, _ in self.script[:1]] != ["diagnoser"]:
             return Answer(None, "not scripted")  # only the tests of alerts care about it
         assert self.script, f"unexpected session: {role.name}"
         expected, act = self.script.pop(0)
         assert role.name == expected
         self.prompts.append((role.name, prompt))
+        self.sessions.append(session)
+        if session:
+            (session.folder / "-work").mkdir(exist_ok=True)
+            (session.folder / "-work" / f"{session.id}.jsonl").touch()
         result = act(self.work)
         if isinstance(result, Answer):
             return result
