@@ -49,6 +49,13 @@ max_turns = 20
 max_budget_usd = 1.0
 timeout_minutes = 10
 
+[roles.writer]      # types what the builder specifies, several at a time; subagents of its session
+provider = "none"   # "claude" turns it on
+model = "claude-haiku-5-5"
+effort = "medium"
+max_turns = 40
+timeout_minutes = 0 # they end with the session that started them
+
 [roles.scout]       # answers Claude's search questions and shortens logs; read only
 provider = "ollama" # "none" turns it off
 model = "qwen3.5:9b"

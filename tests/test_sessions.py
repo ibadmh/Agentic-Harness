@@ -11,8 +11,8 @@ from conftest import CONFIG, task, write
 
 from agentic_harness import sessions
 from agentic_harness.claude import Answer, ClaudeCode, NeedsPerson, Outage, UsageLimit, measure
-from agentic_harness.config import parse
-from agentic_harness.context import FAILURE_CHARS
+from agentic_harness.config import ConfigError, parse
+from agentic_harness.context import FAILURE_CHARS, task_packet
 from agentic_harness.sandbox import Output
 from agentic_harness.sessions import Paused, ask, describe_failure
 
@@ -428,6 +428,47 @@ def test_each_role_gets_only_its_tools(tmp_path):
             assert has_web == (internet and role not in {"reviewer", "diagnoser"})
     assert seen["reviewer"] == "Read,Grep,Glob,Bash" and seen["diagnoser"] == "Read,Grep,Glob"
     assert "Edit" in seen["builder"] and "Bash" not in seen["planner"]
+
+
+def test_only_the_builder_leads_writers(tmp_path):
+    seen = {}
+
+    class Container:
+        def agent(self, args, prompt, log, **_):
+            log.write_text(ended(1))
+            seen[role] = args
+            return Output(0, "")
+
+    cfg = parse('[roles.writer]\nprovider = "claude"\nmodel = "small"\nmax_turns = 7')
+    agent = ClaudeCode(Container(), writer=cfg.roles["writer"])
+    for role in ("builder", "escalation", "tester", "planner", "reviewer"):
+        agent.ask(cfg.roles[role], "", {}, tmp_path / "log", writable=role != "reviewer")
+        assert ("--agents" in seen[role]) == (role in {"builder", "escalation"})
+        assert ("Agent" in seen[role][seen[role].index("--tools") + 1]) == (
+            "--agents" in seen[role]
+        )
+    (writer,) = json.loads(seen["builder"][seen["builder"].index("--agents") + 1]).values()
+    assert (writer["model"], writer["maxTurns"]) == ("small", 7) and "Agent" not in writer["tools"]
+    # It is off unless a project turns it on, and then the builder is told how to lead.
+    role = "builder"
+    ClaudeCode(Container(), writer=parse("").roles["writer"]).ask(
+        cfg.roles[role], "", {}, tmp_path / "log", writable=True
+    )
+    assert "--agents" not in seen[role]
+
+
+@pytest.mark.parametrize("provider", ["claude", "none"])
+def test_the_builder_is_told_to_lead_only_when_it_has_writers(provider, make):
+    engine, _ = make(task("a"))
+    cfg = parse(f'[roles.writer]\nprovider = "{provider}"')
+    for kind in ("build", "tests"):
+        text = task_packet(kind, cfg, engine.run, engine.repo, engine.run.state.tasks[0])
+        assert ("`writer` agents" in text) == (provider == "claude" and kind == "build")
+
+
+def test_a_writer_cannot_be_local():
+    with pytest.raises(ConfigError, match=r"roles\.writer"):
+        parse('[roles.writer]\nprovider = "ollama"')
 
 
 # -- failure reports -------------------------------------------------------------------------

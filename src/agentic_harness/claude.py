@@ -7,6 +7,7 @@ import json
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
+from importlib import resources
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -17,6 +18,8 @@ READ_ONLY = "Read,Grep,Glob"
 WRITE = "Read,Grep,Glob,Edit,Write,Bash"
 WEB = ",WebSearch,WebFetch"
 WEB_ROLES = {"planner", "tester", "builder", "escalation"}
+LEADS = {"builder", "escalation"}  # may hand the typing to writers
+BUILT_IN = "Agent(general-purpose),Agent(Explore),Agent(Plan)"  # these would use the lead's model
 
 # Dollars per million tokens: input, cache read, output. The first name found in the model's id
 # counts. From https://platform.claude.com/docs/en/about-claude/pricing on 2026-12-27.
@@ -80,8 +83,16 @@ class Agent(Protocol):
 
 
 class ClaudeCode:
-    def __init__(self, sandbox: Sandbox, *, internet: bool = False, plan: bool = True):
+    def __init__(
+        self,
+        sandbox: Sandbox,
+        *,
+        internet: bool = False,
+        plan: bool = True,
+        writer: Role | None = None,
+    ):
         self.sandbox = sandbox
+        self.writer = writer if writer and writer.provider == "claude" else None
         self.internet = internet  # the sandbox lets sessions reach any public site
         self.plan = plan  # signed in with a plan, which has usage windows; an API key has none
 
@@ -93,6 +104,9 @@ class ClaudeCode:
             tools += ",Bash"  # to run tests; its folders are mounted read-only
         if self.internet and role.name in WEB_ROLES:
             tools += WEB
+        leads = self.writer if role.name in LEADS else None
+        if leads:
+            tools += ",Agent"
         args = [
             "claude", "-p",
             "--output-format", "stream-json", "--verbose",  # says how much of the plan is used
@@ -110,6 +124,8 @@ class ClaudeCode:
         ]  # fmt: skip
         if role.effort:
             args += ["--effort", role.effort]
+        if leads:
+            args += ["--agents", writers(leads), "--disallowedTools", BUILT_IN]
         out = self.sandbox.agent(args, prompt, log, writable=writable, minutes=role.timeout_minutes)
         # Read the log itself: `out.text` is only its end, and a plan can be longer than that.
         lines = read_lines(log)
@@ -122,6 +138,19 @@ class ClaudeCode:
         return replace(
             measure(lines), data=answer.data, problem=answer.problem, outcome=answer.outcome
         )
+
+
+def writers(role: Role) -> str:
+    """The `writer` subagent, as Claude Code's `--agents` takes it."""
+    agent = {
+        "description": "Writes the files that a brief describes. Start several at the same time.",
+        "prompt": resources.files(__package__).joinpath("prompts/writer.md").read_text(),
+        "tools": WRITE.split(","),
+        "model": role.model,
+        "maxTurns": role.max_turns,
+        **({"effort": role.effort} if role.effort else {}),
+    }
+    return json.dumps({"writer": agent})
 
 
 def read_lines(log: Path) -> list[str]:

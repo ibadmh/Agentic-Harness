@@ -13,7 +13,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-ROLES = ("planner", "tester", "builder", "escalation", "reviewer", "diagnoser", "scout")
+ROLES = ("planner", "tester", "builder", "escalation", "reviewer", "diagnoser", "writer", "scout")
 PROVIDERS = {"claude", "ollama", "none"}
 
 
@@ -113,7 +113,9 @@ def parse(project: str, machine: str = "") -> Config:
     for role in roles.values():
         if role.provider not in PROVIDERS:
             raise ConfigError(f"roles.{role.name}: unknown provider {role.provider!r}")
-        if role.name != "scout" and role.provider != "claude":
+        if role.name == "writer" and role.provider == "ollama":
+            raise ConfigError("roles.writer: use 'claude' or 'none'")
+        if role.name not in {"scout", "writer"} and role.provider != "claude":
             raise ConfigError(f"roles.{role.name}: only provider 'claude' works here")
         if role.name == "scout" and role.provider == "claude":
             raise ConfigError("roles.scout: use 'ollama' or 'none'")

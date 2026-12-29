@@ -101,6 +101,8 @@ def task_packet(
         network=network(cfg),
         scout=template("scout") + "\n" if has_scout else "",
     )
+    if kind == "build" and cfg.roles["writer"].provider == "claude":
+        instructions = f"{instructions}\n\n{template('lead')}"
     return packet(
         instructions,
         [

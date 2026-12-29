@@ -31,6 +31,7 @@ sys.path.insert(0, str(REPO / "src"))
 
 from agentic_harness import deps  # noqa: E402
 from agentic_harness.config import parse  # noqa: E402
+from agentic_harness.context import template  # noqa: E402
 from agentic_harness.network import SECRETS, docker  # noqa: E402
 from agentic_harness.repo import GitError, Repo, git  # noqa: E402
 from agentic_harness.runner import home, opened, secrets  # noqa: E402
@@ -41,7 +42,8 @@ from agentic_harness.state import Run, RunState, write_atomic  # noqa: E402
 from scoring import comparison, machine_settings, read_result, score, session_logs, windows  # noqa: E402
 
 RELEASED = "f77a482"
-WAYS = ("v0.2", "v0.1", "claude")
+WAYS = ("v0.2", "v0.1", "claude", "lead")
+SINGLE = {"claude", "lead"}  # one session for all of it; `lead` has a small model do the typing
 NAMES = sorted(p.parent.name for p in HERE.glob("*/design.md"))
 PROMPT = """\
 Build everything that design.md in this folder describes, completely, and test it.
@@ -83,11 +85,13 @@ def settings_for(name: str, way: str, args: argparse.Namespace) -> str:
     if way != "v0.1":  # which refuses settings it does not know
         # This script does the stopping, so that every way is stopped at the same point.
         lines += [f"workers = {args.workers}", "pause_at_usage = 1.0"]
-    if way == "claude":
+    if way in SINGLE:
         lines += ["", "[roles.builder]", f"model = {json.dumps(args.model)}"]
         lines += [f"effort = {json.dumps(parse('').roles['escalation'].effort)}"]
         lines += ["max_turns = 5000", "timeout_minutes = 1440", f"max_budget_usd = {args.cap}"]
         lines += ["", "[roles.scout]", 'provider = "none"']
+    if way == "lead":
+        lines += ["", "[roles.writer]", 'provider = "claude"']
     extra = HERE / name / f"{way}.toml"
     return "\n".join(lines) + "\n" + (extra.read_text(encoding="utf-8") if extra.is_file() else "")
 
@@ -182,7 +186,7 @@ def with_harness(way: str, out: Path, args: argparse.Namespace, login: dict[str,
 def with_claude(out: Path, args: argparse.Namespace, login: dict[str, str]) -> str:
     """One session, asked by the harness's own code, so container, network and tools are equal."""
     repo = out / "repo"
-    ident = f"{time.strftime('%Y%m%d-%H%M%S')}-claude-{args.name}-{os.getpid()}"
+    ident = f"{time.strftime('%Y%m%d-%H%M%S')}-{args.way}-{args.name}-{os.getpid()}"
     base = git("rev-parse", "HEAD", cwd=repo).strip()
     state = RunState(id=ident, source=str(repo), base=base, branch=f"claude/{ident}")
     folder = out / "home" / "runs" / ident
@@ -190,6 +194,7 @@ def with_claude(out: Path, args: argparse.Namespace, login: dict[str, str]) -> s
     run = Run.create(folder, state, (repo / "design.md").read_text(encoding="utf-8"), config)
     copy = Repo.copy(repo, folder, base, state.branch)
     why, ended = "", threading.Event()
+    prompt = f"{PROMPT}\n\n{template('lead')}" if args.way == "lead" else PROMPT
     with opened(run, login) as engine:
 
         def watch() -> None:
@@ -211,7 +216,7 @@ def with_claude(out: Path, args: argparse.Namespace, login: dict[str, str]) -> s
         watcher = threading.Thread(target=watch, daemon=True)
         watcher.start()
         try:
-            answer = ask(engine, "builder", PROMPT, object_schema(summary=STR), "claude")
+            answer = ask(engine, "builder", prompt, object_schema(summary=STR), args.way)
             state.note = answer.problem or answer.data["summary"]  # type: ignore[index]
             why = why or answer.problem or "finished"
         except Paused as e:
@@ -240,7 +245,7 @@ def build(args: argparse.Namespace) -> None:
     os.environ["AGENTIC_HARNESS_HOME"] = str(out / "home")  # nothing is mixed with other runs
     facts = {
         "name": args.name, "way": way, "workers": args.workers if way == "v0.2" else 1,
-        "model": args.model if way == "claude" else "", "image": args.image, "cap_usd": args.cap,
+        "model": args.model if way in SINGLE else "", "image": args.image, "cap_usd": args.cap,
         "stop_at": args.stop_at, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }  # fmt: skip
     with contextlib.suppress(GitError):
@@ -248,9 +253,7 @@ def build(args: argparse.Namespace) -> None:
     begin, why = time.monotonic(), "interrupted"
     try:
         why = (
-            with_claude(out, args, login)
-            if way == "claude"
-            else with_harness(way, out, args, login)
+            with_claude(out, args, login) if way in SINGLE else with_harness(way, out, args, login)
         )
     finally:
         facts |= {"seconds": round(time.monotonic() - begin), "stopped": why}
@@ -277,7 +280,9 @@ def main() -> None:
         "--cap", type=float, default=25.0, help="stop at this estimated cost, in dollars"
     )
     p.add_argument("--stop-at", type=float, default=0.8, help="share of the 5-hour window")
-    p.add_argument("--model", default=parse("").roles["escalation"].model, help="for claude")
+    p.add_argument(
+        "--model", default=parse("").roles["escalation"].model, help="for claude and lead"
+    )
     p.add_argument("--image", default=image, help="the container image, for every way")
     p.set_defaults(run_it=build)
     p = sub.add_parser("score", help="run the hidden tests on a copy of the result")

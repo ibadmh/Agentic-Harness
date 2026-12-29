@@ -255,8 +255,9 @@ def local(monkeypatch):
     monkeypatch.setattr(scoring, "grader", grader)
 
 
+@pytest.mark.parametrize("way", ["claude", "lead"])
 @pytest.mark.parametrize("used", [0.5, 0.9])
-def test_build_and_score_with_claude(used, tmp_path, signed_in, local, monkeypatch):
+def test_build_and_score_with_claude(used, way, tmp_path, signed_in, local, monkeypatch):
     """The session writes the reference solution, and scoring finds that it is right."""
 
     class Session(FakeAgent):
@@ -284,7 +285,7 @@ def test_build_and_score_with_claude(used, tmp_path, signed_in, local, monkeypat
     monkeypatch.setattr(run, "opened", opened)
     monkeypatch.setattr(run.deps, "install", lambda *_: "")
     out = tmp_path / "out"
-    run.build(options(way="claude", out=out))
+    run.build(options(way=way, out=out))
     facts = json.loads((out / "build.json").read_text())
     assert facts["stopped"] == ("finished" if used < 0.8 else "90% of the 5-hour window is used")
     if used > 0.8:
@@ -294,7 +295,9 @@ def test_build_and_score_with_claude(used, tmp_path, signed_in, local, monkeypat
     assert result["hidden"]["passed"] >= 5 and result["hidden"]["failed"] == 0
     assert (result["sessions"], result["api_seconds"], result["tokens_cached"]) == (1, 6, 30)
     assert result["lines"]["code"] > 200 and result["own_checks"]["tests"] != "passed"
-    assert json.loads((out / "result.json").read_text())["way"] == "claude"
+    assert json.loads((out / "result.json").read_text())["way"] == way
+    (packet,) = (out / "home" / "runs").glob("*/packets/*.md")
+    assert ("`writer` agents" in packet.read_text()) == (way == "lead")
 
 
 NOTHING = {"branch": "", "name": None, "way": None, "run": None, "out": None, "image": "box"}
