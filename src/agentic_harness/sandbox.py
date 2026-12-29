@@ -56,11 +56,14 @@ class Output:
     code: int
     text: str
     timed_out: bool = False
+    seconds: float = 0.0  # how long a check took; the gate fills this in
 
 
 class Sandbox(Protocol):
     def setup(self, script: str, log: Path) -> Output: ...
-    def check(self, script: str, log: Path, *, work: Path | None = None) -> Output: ...
+    def check(
+        self, script: str, log: Path, *, work: Path | None = None, minutes: float | None = None
+    ) -> Output: ...
     def agent(
         self, args: list[str], prompt: str, log: Path, *, writable: bool, minutes: float,
         keep: Path | None = None,
@@ -142,11 +145,13 @@ class DockerSandbox:
             ["bash", "-c", script], log, kind="setup", minutes=self.cfg.gate_timeout_minutes
         )
 
-    def check(self, script: str, log: Path, *, work: Path | None = None) -> Output:
+    def check(
+        self, script: str, log: Path, *, work: Path | None = None, minutes: float | None = None
+    ) -> Output:
         """Run a check in the project, or in the copy of it at `work`."""
         return self._run(
-            ["bash", "-c", script], log, kind="check", minutes=self.cfg.gate_timeout_minutes,
-            work=work,
+            ["bash", "-c", script], log, kind="check",
+            minutes=minutes or self.cfg.gate_timeout_minutes, work=work,
         )  # fmt: skip
 
     def agent(

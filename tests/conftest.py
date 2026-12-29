@@ -34,7 +34,9 @@ class LocalSandbox:
     def __init__(self, work: Path):
         self.work = work
 
-    def check(self, script: str, log: Path, *, work: Path | None = None) -> Output:
+    def check(
+        self, script: str, log: Path, *, work: Path | None = None, minutes: float | None = None
+    ) -> Output:
         p = subprocess.run(
             script, shell=True, cwd=work or self.work, capture_output=True, text=True,
             executable="/bin/bash",

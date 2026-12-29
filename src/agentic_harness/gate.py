@@ -16,6 +16,7 @@ import shlex
 import shutil
 import subprocess
 import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -57,6 +58,7 @@ class Failure:
 @dataclass
 class Verdict:
     failures: list[Failure] = field(default_factory=list)
+    own_seconds: float = 0.0  # what the task's own tests took
 
     @property
     def passed(self) -> bool:
@@ -168,6 +170,7 @@ class Job:
     app: bool = False  # runs with the project's app beside it
     proves: Task | None = None  # the task whose browser cases must leave a screenshot
     missing: set[str] = field(default_factory=set)  # those of its cases that left none
+    minutes: float | None = None  # less time than the settings give
 
 
 def no_screenshots(ids: list[str]) -> Failure:
@@ -187,6 +190,7 @@ def passes(out: Output) -> bool:
 class Gate:
     def __init__(self, cfg: Config, run: Run, repo: Repo, sandbox: Sandbox):
         self.cfg, self.run, self.repo, self.sandbox = cfg, run, repo, sandbox
+        self.clock = time.monotonic
 
     def baseline(self) -> None:
         """Find the checks that already fail, so the run is not blamed for them."""
@@ -208,7 +212,7 @@ class Gate:
         that code may be thrown away.
         """
         off = set(self.run.state.baseline_failing or [])
-        jobs = self._tests([task], "accept")
+        jobs = own = self._tests([task], "accept")
         shown = set(app.browser_cases(task)) if self.cfg.app_start else set()
         if shown:
             app.clear_shots(self.repo.work, self.run.dir, task)
@@ -219,9 +223,10 @@ class Gate:
             for c in checks_for(self.cfg, task, changed)
         ]
         # Those that do not count go last, so that their files cannot help or hurt the others.
-        jobs += sorted(checks, key=lambda job: not job.counts)
+        jobs = own + sorted(checks, key=lambda job: not job.counts)
         outs = self._run(jobs, label)
         verdict = self._verdict(jobs, outs)
+        verdict.own_seconds = sum(out.seconds for out in outs[: len(own)])
         if shown and all(passes(out) for job, out in zip(jobs, outs, strict=True) if job.proves):
             missing = shown.intersection(*(job.missing for job in jobs if job.proves))
             if missing:
@@ -237,9 +242,13 @@ class Gate:
                 self.run.event("check_back_on", check=name)
         return verdict
 
-    def try_tests(self, task: Task, label: str) -> list[tuple[str, Output]]:
+    def try_tests(
+        self, task: Task, label: str, minutes: float | None = None
+    ) -> list[tuple[str, Output]]:
         """Run only the task's own tests. Returns each command with its output."""
         jobs = self._tests([task], "accept")
+        for job in jobs:
+            job.minutes = minutes
         return list(zip([job.command for job in jobs], self._run(jobs, label), strict=True))
 
     def finished_tests(self, tasks: list[Task], label: str) -> Verdict:
@@ -338,7 +347,10 @@ class Gate:
         log = self.run.dir / "logs" / f"{label}-{job.name}.log"
         with self._browser_turn(stop) if job.browser else contextlib.nullcontext():
             command = app.wrap(self.cfg, job.command) if job.app else job.command
-            out = self.sandbox.check(command, log, **where)
+            limit: dict[str, Any] = {"minutes": job.minutes} if job.minutes else {}
+            start = self.clock()
+            out = self.sandbox.check(command, log, **where, **limit)
+            out.seconds = self.clock() - start
         if job.proves:
             work = where.get("work", self.repo.work)
             job.missing = set(app.collect_shots(work, self.run.dir, job.proves))

@@ -9,6 +9,7 @@ from conftest import CONFIG, task, write
 from agentic_harness.claude import Answer
 from agentic_harness.config import ConfigError, parse
 from agentic_harness.repo import git
+from agentic_harness.sandbox import Output
 from agentic_harness.state import DONE, NEEDS_HUMAN, Case
 
 OWN = CONFIG + '[roles.tester]\nprovider = "none"\n'
@@ -55,9 +56,10 @@ def test_the_tests_run_alone_on_the_code_from_before(make):
     """All of the new code is away, also what the task never listed, and then it is back."""
     config = OWN.replace("-m pytest -q -p no:cacheprovider {files}", "probe.py {files}")
     engine, agent = make(task("a"), config=config)
-    seen = []
+    seen, limits = [], []
 
-    def check(script, log, *, work=None):
+    def check(script, log, *, work=None, minutes=None):
+        limits.append(minutes)
         if "probe.py" in script:
             here = work or engine.repo.work
             seen.append(sorted(p.name for p in here.glob("*.py")))
@@ -69,6 +71,8 @@ def test_the_tests_run_alone_on_the_code_from_before(make):
     agent.then("reviewer", nothing)
     engine.execute()
     with_code = ["a.py", "helper.py", "test_a.py", "test_base.py"]
+    assert limits[:3] == [None, None, None]  # the baseline, and both checks of the gate
+    assert limits[3] == 1.0  # at least a minute
     assert seen[:2] == [with_code, ["test_a.py", "test_base.py"]]
     assert engine.run.state.tasks[0].status == DONE
     assert {"a.py", "helper.py", "test_a.py"} <= set(engine.repo.files())
@@ -237,3 +241,24 @@ def test_a_session_cut_off_before_its_tests_is_not_done(make):
     engine.execute()
     assert "out of turns" in failure(agent.prompts[1][1])
     assert engine.run.state.tasks[0].status == DONE
+
+
+def test_waiting_for_what_does_not_exist_yet_counts_as_failing(make):
+    """42 browser tests once waited 14 minutes for pages that only the new code had."""
+    engine, agent = make(task("a"), config=OWN)
+    local, limits = engine.sandbox.check, []
+
+    def check(script, log, *, work=None, minutes=None):
+        out = local(script, log, work=work)
+        if minutes:
+            limits.append(minutes)
+            return Output(0, "", timed_out=True)  # stopped; the exit code says nothing then
+        return out
+
+    engine.sandbox.check = check
+    clock = iter(range(0, 10**6, 90))  # every check seems to take 90 seconds
+    engine.gate.clock = lambda: next(clock)
+    agent.then("builder", write(a=GOOD_A, test_a=TEST_A)).then("reviewer", nothing)
+    engine.execute()
+    assert limits == [4.5]
+    assert engine.run.state.tasks[0].status == DONE and not events(engine, "tests_never_failed")

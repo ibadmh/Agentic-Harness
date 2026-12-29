@@ -165,7 +165,7 @@ def check(e: Engine, task: Task, label: str) -> tuple[list[str], dict[str, Any]]
     verdict = e.gate.check(task, label, changed)
     e.repo.tidy()
     if verdict.passed:
-        fault = prove(e, task, label) if own else ""
+        fault = prove(e, task, label, verdict.own_seconds) if own else ""
         if fault and not any(h.get("unproven") for h in task.history):
             return changed, {
                 "checks": ["proof"], "timed_out": False, "unproven": True,
@@ -182,14 +182,19 @@ def check(e: Engine, task: Task, label: str) -> tuple[list[str], dict[str, Any]]
     }
 
 
-def prove(e: Engine, task: Task, label: str) -> str:
+def prove(e: Engine, task: Task, label: str, seconds: float) -> str:
     """Run the builder's own tests alone on the code from before the task, where they must fail.
 
-    Returns which did not. The work is staged again afterwards, exactly as the gate saw it.
+    They took `seconds` when they passed. One that needs three times as long is not going to pass
+    any more, so it is stopped and counts as failed. On `notes`, 42 browser tests waited 14
+    minutes for pages that did not exist yet.
+
+    Returns which did not fail. The work is staged again afterwards, exactly as the gate saw it.
     """
     tree, _ = e.repo.set_aside()
     e.repo.put_back(task.acceptance, tree)
-    fault = testing.never_failed(e, task, f"{label}-before")
+    limit = min(max(1.0, seconds * 3 / 60), e.cfg.gate_timeout_minutes)
+    fault = testing.never_failed(e, task, f"{label}-before", limit)
     e.repo.discard()
     e.repo.load(tree)
     return fault

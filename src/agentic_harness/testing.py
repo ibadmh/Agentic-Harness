@@ -125,7 +125,7 @@ def read_test(path: Path) -> str:
         return ""
 
 
-def never_failed(e: Engine, task: Task, name: str) -> str:
+def never_failed(e: Engine, task: Task, name: str, minutes: float | None = None) -> str:
     """Run the task's own tests while its code is absent. Returns which commands did not fail.
 
     An exit code is all that every test runner has in common, so the rule is: exit 0 means the
@@ -133,7 +133,7 @@ def never_failed(e: Engine, task: Task, name: str) -> str:
     empty or skipped test beside another that fails, and it cannot tell why a command failed: a
     syntax error in the test counts as a failure too.
     """
-    ran = e.gate.try_tests(task, name)
+    ran = e.gate.try_tests(task, name, minutes)
     if not ran:
         return f"No test command runs {', '.join(task.acceptance)}."
     passed = [f"`{command}`" for command, out in ran if passes(out)]
