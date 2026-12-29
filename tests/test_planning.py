@@ -1,7 +1,11 @@
+import re
+
 import pytest
 from conftest import CONFIG, task
 
 from agentic_harness.cases import TEMPLATE, CaseError, check_cases, missing_ids, parse_cases
+from agentic_harness.config import ConfigError, parse
+from agentic_harness.context import task_packet
 from agentic_harness.planning import PlanError, check_plan, plan, plan_text
 from agentic_harness.sessions import Paused
 from agentic_harness.state import Case, Run
@@ -351,3 +355,36 @@ def test_an_old_run_is_shown_without_cases(make):
     engine, _ = make(task("a"), task("b"))
     text = plan_text(engine.run, [])
     assert "at most 2 can run" in text and "Test cases" not in text
+
+
+# How large a task may be
+
+
+def test_small_tasks_carry_everything_and_the_design_stays_with_the_planner(make):
+    engine, agent = make()
+    agent.then("planner", answer(item("a")))
+    plan(engine)
+    prompt = agent.prompts[0][1]
+    assert "usually 1 to 5 files" in prompt and "another session writes its acceptance" in prompt
+    assert not re.search(r"\{(session|size|tests|lines)\}", prompt)
+    built = task_packet("build", engine.cfg, engine.run, engine.repo, engine.run.state.tasks[0])
+    assert "<design>" not in built
+
+
+def test_a_large_task_is_an_area_of_the_design_which_its_builder_reads(make):
+    config = CONFIG + '[limits]\ntask_lines = 2500\n[roles.tester]\nprovider = "none"\n'
+    engine, agent = make(config=config)
+    agent.then("planner", answer(item("a")))
+    plan(engine)
+    prompt = agent.prompts[0][1]
+    assert "2,500 lines" in prompt and "make one task" in prompt
+    assert "usually 1 to 5 files" not in prompt and "Put everything it needs" not in prompt
+    assert "also writes its acceptance tests" in prompt and "another session" not in prompt
+    assert not re.search(r"\{(session|size|tests|lines)\}", prompt)
+    built = task_packet("build", engine.cfg, engine.run, engine.repo, engine.run.state.tasks[0])
+    assert "<design>\nBuild a thing.\n</design>" in built
+
+
+def test_a_negative_size_is_refused():
+    with pytest.raises(ConfigError, match="task_lines"):
+        parse("[limits]\ntask_lines = -1\n")

@@ -1,7 +1,7 @@
 """Compare ways of building the same design: this harness, the released 0.1, plain Claude Code.
 
     python evals/run.py prepare notes /tmp/fresh
-    python evals/run.py build notes --with v0.2 --out ~/evals/notes-1
+    python evals/run.py build notes --with v0.3 --out ~/evals/notes-1
     python evals/run.py score ~/evals/notes-1
     python evals/run.py compare ~/evals/notes-*
 
@@ -41,9 +41,10 @@ from agentic_harness.state import Run, RunState, write_atomic  # noqa: E402
 
 from scoring import comparison, machine_settings, read_result, score, session_logs, windows  # noqa: E402
 
-RELEASED = "f77a482"
-WAYS = ("v0.2", "v0.1", "claude", "lead")
+RELEASED = {"v0.1": "f77a482", "v0.2": "3fa9d89"}  # v0.3 is this checkout
+WAYS = ("v0.3", "v0.2", "v0.1", "claude", "lead")
 SINGLE = {"claude", "lead"}  # one session for all of it; `lead` has a small model do the typing
+TASK_LINES = 3000  # what one session is known to build well: all of `notes`, with its tests
 NAMES = sorted(p.parent.name for p in HERE.glob("*/design.md"))
 PROMPT = """\
 Build everything that design.md in this folder describes, completely, and test it.
@@ -85,25 +86,33 @@ def settings_for(name: str, way: str, args: argparse.Namespace) -> str:
     if way != "v0.1":  # which refuses settings it does not know
         # This script does the stopping, so that every way is stopped at the same point.
         lines += [f"workers = {args.workers}", "pause_at_usage = 1.0"]
-    if way in SINGLE:
+    if way == "v0.3":
+        lines += [f"task_lines = {TASK_LINES}", "", "[roles.tester]", 'provider = "none"']
+    if way in {"v0.3", *SINGLE}:
         lines += ["", "[roles.builder]", f"model = {json.dumps(args.model)}"]
         lines += [f"effort = {json.dumps(parse('').roles['escalation'].effort)}"]
+    if way == "v0.3":
+        lines += ["max_turns = 200", "timeout_minutes = 90", "max_budget_usd = 15.0"]
+    if way in SINGLE:
         lines += ["max_turns = 5000", "timeout_minutes = 1440", f"max_budget_usd = {args.cap}"]
         lines += ["", "[roles.scout]", 'provider = "none"']
-    if way == "lead":
+    if way in {"v0.3", "lead"}:
         lines += ["", "[roles.writer]", 'provider = "claude"']
-    extra = HERE / name / f"{way}.toml"
-    return "\n".join(lines) + "\n" + (extra.read_text(encoding="utf-8") if extra.is_file() else "")
+    app = HERE / name / "app.toml"
+    starts_it = way in {"v0.3", "v0.2"} and app.is_file()
+    return "\n".join(lines) + "\n" + (app.read_text(encoding="utf-8") if starts_it else "")
 
 
 # -- build ---------------------------------------------------------------------------------------
 
 
 def harness_command(way: str, out: Path) -> list[str]:
-    if way == "v0.2":
+    if way not in RELEASED:
         return [sys.executable, "-m", "agentic_harness"]
-    copy = out / "harness-0.1"
-    packed = subprocess.run(["git", "archive", RELEASED], cwd=REPO, capture_output=True, check=True)
+    copy = out / f"harness-{way}"
+    packed = subprocess.run(
+        ["git", "archive", RELEASED[way]], cwd=REPO, capture_output=True, check=True
+    )
     with tarfile.open(fileobj=io.BytesIO(packed.stdout)) as tar:
         tar.extractall(copy, filter="data")
     env = {k: v for k, v in os.environ.items() if k not in {"VIRTUAL_ENV", "PYTHONPATH"}}
@@ -164,7 +173,7 @@ def with_harness(way: str, out: Path, args: argparse.Namespace, login: dict[str,
     env = {k: v for k, v in os.environ.items() if k not in {*SECRETS, "VIRTUAL_ENV", "PYTHONPATH"}}
     env |= {"AGENTIC_HARNESS_HOME": str(out / "home"), **login}
     command, repo = harness_command(way, out), out / "repo"
-    if way == "v0.2":
+    if way not in RELEASED:
         env["PYTHONPATH"] = str(REPO / "src")
     # Containers are named after the run, and two builds may start in the same second.
     name = f"{args.name}-{os.getpid()}"
@@ -244,12 +253,13 @@ def build(args: argparse.Namespace) -> None:
     (out / "home" / "config.toml").write_text(machine, encoding="utf-8")
     os.environ["AGENTIC_HARNESS_HOME"] = str(out / "home")  # nothing is mixed with other runs
     facts = {
-        "name": args.name, "way": way, "workers": args.workers if way == "v0.2" else 1,
-        "model": args.model if way in SINGLE else "", "image": args.image, "cap_usd": args.cap,
+        "name": args.name, "way": way, "workers": args.workers if way in {"v0.3", "v0.2"} else 1,
+        "model": args.model if way in {"v0.3", *SINGLE} else "",
+        "image": args.image, "cap_usd": args.cap,
         "stop_at": args.stop_at, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }  # fmt: skip
     with contextlib.suppress(GitError):
-        facts["commit"] = RELEASED if way == "v0.1" else git("rev-parse", "HEAD", cwd=REPO).strip()
+        facts["commit"] = RELEASED.get(way) or git("rev-parse", "HEAD", cwd=REPO).strip()
     begin, why = time.monotonic(), "interrupted"
     try:
         why = (
@@ -275,13 +285,15 @@ def main() -> None:
     p.add_argument("name", choices=NAMES)
     p.add_argument("--with", dest="way", choices=WAYS, required=True)
     p.add_argument("--out", type=Path, required=True, help="a new folder outside this repo")
-    p.add_argument("--workers", type=int, default=1, help="tasks at the same time, for v0.2")
+    p.add_argument(
+        "--workers", type=int, default=1, help="tasks at the same time, for v0.3 and v0.2"
+    )
     p.add_argument(
         "--cap", type=float, default=25.0, help="stop at this estimated cost, in dollars"
     )
     p.add_argument("--stop-at", type=float, default=0.8, help="share of the 5-hour window")
     p.add_argument(
-        "--model", default=parse("").roles["escalation"].model, help="for claude and lead"
+        "--model", default=parse("").roles["escalation"].model, help="for v0.3, claude and lead"
     )
     p.add_argument("--image", default=image, help="the container image, for every way")
     p.set_defaults(run_it=build)

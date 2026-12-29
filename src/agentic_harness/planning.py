@@ -31,6 +31,35 @@ fits, add your own in full, with a new id such as TC-A1.
 """
 
 
+SMALL = {
+    "session": "- Each task is built by a separate session that knows nothing except the project "
+    "rules, your goal, its own task entry and short notes on finished tasks. Put everything it "
+    "needs in the entry.",
+    "size": "- Make each task small enough for one focused session: one behaviour, usually 1 to 5 "
+    "files.",
+}
+LARGE = {
+    "session": "- Each task is built by a separate session that reads the design, the project "
+    "rules, your goal, its own task entry and short notes on finished tasks. Name the sections of "
+    "the design that a task covers instead of repeating them, and keep the entry to what the "
+    "design leaves open: decisions, exact names, and where the task ends.",
+    "size": "- Give each task as much as one session can build well: a whole area of the design "
+    "with its tests, up to about {lines} lines of both together. Splitting further costs time, "
+    "because every session has to learn the project again. If the whole design fits, make one "
+    "task.\n"
+    "- Split where areas meet in a small interface, so that they can be built side by side. What "
+    "several of them need goes in one first task, kept as small as it can be.",
+}
+TESTS_GIVEN = """\
+- Before a task is built, another session writes its acceptance tests from your `criteria` and \
+`interface`. Those tests, plus every existing check, decide whether the task passes.\
+"""
+TESTS_OWN = """\
+- The session that builds a task also writes its acceptance tests, from your `criteria` and \
+`interface`. Those tests, plus every existing check, decide whether the task passes.\
+"""
+
+
 def plan_schema(with_cases: bool, browser: bool) -> dict[str, Any]:
     """A run from before test cases existed has none, and then the planner is not asked."""
     fields = dict(TASK_FIELDS)
@@ -141,9 +170,13 @@ def plan(e: Engine, tries: int = 3) -> list[str]:
     if not app and (problem := no_app(cases)):
         raise Paused(problem)  # before anything is paid for, since no plan could change it
     patterns = [a.pattern for a in e.cfg.acceptance]
+    lines = e.cfg.task_lines
+    size = {k: v.replace("{lines}", f"{lines:,}") for k, v in (LARGE if lines else SMALL).items()}
+    own = e.cfg.roles["tester"].provider == "none"
     instructions = template(
-        "plan", patterns=", ".join(patterns), memory=e.cfg.memory, cases=CASE_RULES if cases else ""
-    )
+        "plan", patterns=", ".join(patterns), memory=e.cfg.memory,
+        cases=CASE_RULES if cases else "", tests=TESTS_OWN if own else TESTS_GIVEN, **size,
+    )  # fmt: skip
     schema = plan_schema(bool(cases), bool(app))
     existing = set(e.repo.files())
     problem = refused = ""

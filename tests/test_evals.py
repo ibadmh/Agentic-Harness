@@ -141,7 +141,13 @@ def test_prepare_leaks_nothing_hidden(name, tmp_path):
     commands = [
         tomllib.loads((tmp_path / w / "harness.toml").read_text())["gate"] for w in run.WAYS
     ]
-    assert commands[0] == commands[1] == commands[2]
+    assert all(c == commands[0] for c in commands)
+    new = parse((tmp_path / "v0.3" / "harness.toml").read_text())
+    assert new.roles["tester"].provider == "none" and new.roles["writer"].provider == "claude"
+    assert new.task_lines == run.TASK_LINES and new.roles["builder"].model == "claude-opus-5-6"
+    before = parse((tmp_path / "v0.2" / "harness.toml").read_text())
+    assert before.roles["builder"].model != new.roles["builder"].model
+    assert (before.app_start, before.app_url) == (new.app_start, new.app_url)
     old = tomllib.loads((tmp_path / "v0.1" / "harness.toml").read_text())
     assert set(old) == {"gate", "sandbox", "limits"} and set(old["limits"]) == {"run_budget_usd"}
 
@@ -215,7 +221,7 @@ def signed_in(monkeypatch):
     monkeypatch.setenv("AGENTIC_HARNESS_HOME", "/nowhere")
 
 
-@pytest.mark.parametrize("way", ["v0.2", "v0.1"])
+@pytest.mark.parametrize("way", ["v0.3", "v0.2", "v0.1"])
 @pytest.mark.parametrize("used", [0.5, 0.85])
 def test_build_with_a_harness(way, used, tmp_path, signed_in, monkeypatch):
     file = tmp_path / "harness.py"
@@ -228,7 +234,7 @@ def test_build_with_a_harness(way, used, tmp_path, signed_in, monkeypatch):
     assert (facts["stopped"], facts["way"], facts["workers"]) == (
         want,
         way,
-        2 if way == "v0.2" else 1,
+        1 if way == "v0.1" else 2,
     )
     assert (out / "home" / "cleaned").exists() == (used > 0.8)
     assert "harness/r1" in git("branch", cwd=out / "repo")

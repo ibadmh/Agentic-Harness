@@ -117,6 +117,7 @@ def task_packet(
         [
             ("project_rules", rules(repo)),
             ("goal", run.state.goal),
+            ("design", run.design if cfg.task_lines else ""),
             ("task", json.dumps(task.contract(), indent=1)),
             ("depends_on", dependencies(run, task)),
             ("app", app.notes(cfg, task)),

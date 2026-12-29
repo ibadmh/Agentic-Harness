@@ -56,6 +56,7 @@ class Config:
     run_budget_usd: float
     outage_hours: float
     workers: int
+    task_lines: int
     review_every: int
     pause_at_usage: float
     app_start: str
@@ -130,6 +131,8 @@ def parse(project: str, machine: str = "") -> Config:
         raise ConfigError("app: `start` and `url` belong together")
     if limits["workers"] < 1 or gate["parallel_checks"] < 1:
         raise ConfigError("limits.workers and gate.parallel_checks must be at least 1")
+    if limits["task_lines"] < 0:
+        raise ConfigError("limits.task_lines cannot be negative")
     standby = data["standby"]["file"]
     return Config(
         roles=roles,
@@ -140,6 +143,7 @@ def parse(project: str, machine: str = "") -> Config:
         run_budget_usd=limits["run_budget_usd"],
         outage_hours=limits["outage_hours"],
         workers=limits["workers"],
+        task_lines=limits["task_lines"],
         review_every=limits["review_every"],
         pause_at_usage=limits["pause_at_usage"],
         app_start=data["app"]["start"],

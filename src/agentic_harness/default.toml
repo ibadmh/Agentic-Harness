@@ -71,6 +71,7 @@ retries = 3             # builder retries after the first attempt
 review_rounds = 2       # times the reviewer's blocking findings become new tasks
 run_budget_usd = 150.0  # the run pauses when estimated spend reaches this
 workers = 1             # tasks built at the same time; each needs memory for its own container
+task_lines = 0          # most lines of code and tests in one task; 0 means one behaviour per task
 review_every = 12       # finished tasks between reviews; there is always one at the end
 pause_at_usage = 0.95   # wait for the reset at this share of the plan's 5-hour window; 1.0 is off
 outage_hours = 12.0     # how long to wait out network failures; usage limits are always waited out
