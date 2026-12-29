@@ -1,0 +1,5 @@
+extend = "../pyproject.toml"
+
+[lint.per-file-ignores]
+# Whole sentences of the design are quoted there.
+"*/hidden/*" = ["E501"]

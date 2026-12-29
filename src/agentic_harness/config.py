@@ -13,7 +13,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-ROLES = ("planner", "tester", "builder", "escalation", "reviewer", "scout")
+ROLES = ("planner", "tester", "builder", "escalation", "reviewer", "diagnoser", "scout")
 PROVIDERS = {"claude", "ollama", "none"}
 
 
@@ -36,6 +36,8 @@ class Role:
 class Check:
     name: str
     run: str
+    paths: tuple[str, ...] = ()  # run only when a changed file matches one; empty means always
+    browser: bool = False  # uses a browser, so only one of these runs at a time
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,15 @@ class Config:
     review_rounds: int
     run_budget_usd: float
     outage_hours: float
+    workers: int
+    review_every: int
+    pause_at_usage: float
+    app_start: str
+    app_url: str
+    app_ready_seconds: float
+    internet: str
+    parallel_checks: int
+    protect: tuple[str, ...]
     image: str
     memory: str
     cpus: float
@@ -90,20 +101,31 @@ def parse(project: str, machine: str = "") -> Config:
     try:
         roles = {name: Role(name=name, **data["roles"][name]) for name in ROLES}
         gate, sandbox, limits = data["gate"], data["sandbox"], data["limits"]
-        checks = tuple(Check(**c) for c in gate.get("checks", []))
+        checks = tuple(
+            Check(**{**c, "paths": tuple(c.get("paths", ()))}) for c in gate.get("checks", [])
+        )
         acceptance = tuple(Acceptance(**a) for a in gate.get("acceptance", []))
     except TypeError as e:
         raise ConfigError(str(e)) from e
+    names = [c.name for c in checks]
+    if twice := {n for n in names if names.count(n) > 1}:  # their logs would overwrite each other
+        raise ConfigError(f"gate.checks: more than one check is named {', '.join(sorted(twice))}")
     for role in roles.values():
         if role.provider not in PROVIDERS:
             raise ConfigError(f"roles.{role.name}: unknown provider {role.provider!r}")
         if role.name != "scout" and role.provider != "claude":
-            raise ConfigError(f"roles.{role.name}: v0.1 supports only provider 'claude' here")
+            raise ConfigError(f"roles.{role.name}: only provider 'claude' works here")
         if role.name == "scout" and role.provider == "claude":
             raise ConfigError("roles.scout: use 'ollama' or 'none'")
     for rule in acceptance:
         if "{files}" not in rule.run:
             raise ConfigError(f"gate.acceptance {rule.pattern!r}: run must contain {{files}}")
+    if sandbox["internet"] not in {"open", "allowlist"}:
+        raise ConfigError("sandbox.internet: use 'open' or 'allowlist'")
+    if bool(data["app"]["start"]) != bool(data["app"]["url"]):
+        raise ConfigError("app: `start` and `url` belong together")
+    if limits["workers"] < 1 or gate["parallel_checks"] < 1:
+        raise ConfigError("limits.workers and gate.parallel_checks must be at least 1")
     standby = data["standby"]["file"]
     return Config(
         roles=roles,
@@ -113,6 +135,15 @@ def parse(project: str, machine: str = "") -> Config:
         review_rounds=limits["review_rounds"],
         run_budget_usd=limits["run_budget_usd"],
         outage_hours=limits["outage_hours"],
+        workers=limits["workers"],
+        review_every=limits["review_every"],
+        pause_at_usage=limits["pause_at_usage"],
+        app_start=data["app"]["start"],
+        app_url=data["app"]["url"],
+        app_ready_seconds=data["app"]["ready_seconds"],
+        internet=sandbox["internet"],
+        parallel_checks=gate["parallel_checks"],
+        protect=tuple(gate["protect"]),
         image=sandbox["image"],
         memory=sandbox["memory"],
         cpus=sandbox["cpus"],

@@ -1,0 +1,17 @@
+[gate]
+setup = [
+  "uv venv --allow-existing /deps/venv",
+  "uv pip install pytest==9.2.0 ruff==0.17.8",
+]
+
+[[gate.checks]]
+name = "tests"
+run = "python -m pytest -q -p no:cacheprovider; code=$?; [ $code -eq 5 ] && exit 0; exit $code"
+
+[[gate.checks]]
+name = "lint"
+run = "ruff check --no-cache --select E9,F ."
+
+[[gate.acceptance]]
+pattern = "*test_*.py"
+run = "python -m pytest -q -p no:cacheprovider {files}"

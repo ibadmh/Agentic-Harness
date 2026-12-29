@@ -1,0 +1,30 @@
+# Each variant is the reference with one mistake, and `fails` are the only hidden tests that see it.
+
+[[variant]]
+name = "sessions-outlive-the-password"  # a new password leaves the other sessions open
+file = "notes/api.py"
+find = "    r.db.execute(\"DELETE FROM sessions WHERE account = ? AND token != ?\", (who, r.token))\n"
+replace = ""
+fails = ["test_change_password"]
+
+[[variant]]
+name = "export-of-one-page"  # the export follows the page size
+file = "notes/api.py"
+find = "for n in everything(r, \"id\")]\n    return 200, {\"exported\""
+replace = "for n in everything(r, \"id\")[: r.account[\"page_size\"]]]\n    return 200, {\"exported\""
+fails = ["test_export_and_import"]
+
+[[variant]]
+name = "markup-in-shared-notes"  # the body of a shared note is not escaped
+file = "notes/__main__.py"
+find = "<div class=body>\\n{escape(n['body'])}</div>"
+replace = "<div class=body>\\n{n['body']}</div>"
+fails = ["test_shared_markup"]
+
+[[variant]]
+name = "conflict-drops-the-text"  # after a conflict the editor loads the other version
+browser = true
+file = "notes/static/notes.js"
+find = "  if (open && answer.status === 409) return say("
+replace = "  if (open && answer.status === 409) await edit(answer.body.note);\n  if (answer.status === 409) return say("
+fails = ["test_conflict_keeps_what_was_typed"]

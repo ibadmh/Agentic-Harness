@@ -41,6 +41,14 @@ max_turns = 80
 max_budget_usd = 8.0
 timeout_minutes = 60
 
+[roles.diagnoser]   # explains why a task was given up; read only
+provider = "claude"
+model = "claude-sonnet-5-6"
+effort = "medium"
+max_turns = 20
+max_budget_usd = 1.0
+timeout_minutes = 10
+
 [roles.scout]       # answers Claude's search questions and shortens logs; read only
 provider = "ollama" # "none" turns it off
 model = "qwen3.5:9b"
@@ -55,17 +63,21 @@ num_ctx = 16384
 retries = 3             # builder retries after the first attempt
 review_rounds = 2       # times the reviewer's blocking findings become new tasks
 run_budget_usd = 150.0  # the run pauses when estimated spend reaches this
+workers = 1             # tasks built at the same time; each needs memory for its own container
+review_every = 12       # finished tasks between reviews; there is always one at the end
+pause_at_usage = 0.95   # wait for the reset at this share of the plan's 5-hour window; 1.0 is off
 outage_hours = 12.0     # how long to wait out network failures; usage limits are always waited out
 
 [sandbox]
-image = "agentic-harness-sandbox:0.1"
+image = "agentic-harness-sandbox:0.2"
 memory = "2g"
 cpus = 4.0
 pids = 512
 label = "agentic-harness=1"
-# The only hosts a container with network access can reach.
+internet = "open"  # sessions: any public site, logged, never your home network; or "allowlist"
+# The only hosts a container can reach with "allowlist". Claude does not have to be here: sessions
+# reach it through a gateway of their own. Installing packages always uses this list.
 allow_hosts = [
-  "api.anthropic.com",
   "registry.npmjs.org",
   "pypi.org",
   "files.pythonhosted.org",
@@ -75,12 +87,24 @@ allow_hosts = [
 setup = []         # installs dependencies; has network, has no credentials
 setup_inputs = []  # setup runs again when one of these files changes
 timeout_minutes = 20
+parallel_checks = 1  # checks that run at the same time
+# Tests that existed before the run. A task may change one only when its `files` name it.
+protect = [
+  "conftest.py", "*/conftest.py", "test_*.py", "*/test_*.py", "*_test.*", "*.test.*", "*.spec.*",
+]
 # [[gate.checks]]      every check runs after every task
 # name = "tests"
 # run = "pytest -q"
+# paths = ["backend/*"]  optional: only when such a file changed
+# browser = true         optional: uses a browser, so only one runs at a time
 # [[gate.acceptance]]  runs a task's own tests; the first matching pattern wins
 # pattern = "*.py"
 # run = "pytest -q {files}"
+
+[app]              # how to start the project's app for browser tests; empty means it has none
+start = ""         # such as "npm run dev -- --port 3000"
+url = ""           # such as "http://localhost:3000"
+ready_seconds = 60
 
 [standby]
 file = ""          # while this file exists, no new work starts

@@ -8,28 +8,52 @@ A run is a folder:
     progress.md     one entry per finished task, read by later sessions
     events.jsonl    a log of everything that happened
     git/  work/     the repo: history and files are kept apart (see repo.py)
-    deps/           installed packages, kept between containers
+    packages/       installed packages, one folder per set of manifests (see deps.py)
+    shared/         files the harness gives every session to read, such as the diff
+    children/       one folder like this one per task that is built beside others
     packets/ logs/  exactly what each session was shown and what each check printed
 """
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import os
-import re
 import tempfile
 import time
 from dataclasses import asdict, dataclass, field
-from graphlib import CycleError, TopologicalSorter
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 QUEUED, RUNNING, DONE, NEEDS_HUMAN = "queued", "running", "done", "needs_human"
 
 
-class PlanError(ValueError):
-    pass
+@dataclass
+class Case:
+    """One thing that must be true, agreed before anything is built."""
+
+    id: str
+    feature: str = ""
+    steps: str = ""
+    expected: str = ""
+    kind: str = "normal"  # normal, edge or error
+    how: str = "unit"  # unit, api or browser
+    source: str = "design"  # design, or planner when the planner added it
+
+
+@dataclass
+class Finding:
+    """A blocking problem from a review. It stays open until something settles it."""
+
+    id: str
+    title: str
+    file: str = ""
+    problem: str = ""
+    how_to_test: str = ""
+    round: int = 0
+    status: str = "open"  # open, fixed or dismissed
+    task: str = ""  # the task that has to fix it
+    commit: str = ""
+    note: str = ""
 
 
 @dataclass
@@ -43,6 +67,7 @@ class Task:
     acceptance: list[str] = field(default_factory=list)
     criteria: list[str] = field(default_factory=list)
     must_not: list[str] = field(default_factory=list)
+    cases: list[Case] = field(default_factory=list)
     # Only the harness writes the fields below.
     status: str = QUEUED
     attempts: int = 0
@@ -52,12 +77,19 @@ class Task:
     borrowed_from: str = ""  # the commit that still has them unchanged
     commit: str = ""
     note: str = ""
+    # One entry per failed attempt: attempt, role, label, checks (names), timed_out, disputed,
+    # cost_usd and report (shortened). A restart and the alert both read it.
+    history: list[dict[str, Any]] = field(default_factory=list)
+    blocked: str = ""  # why the builder says this task cannot be done as written
+    alerted: bool = False
+    merge_tries: int = 0
+    solo: bool = False  # run it with no other task beside it, after a failed merge
 
     def contract(self) -> dict[str, Any]:
         """The part a model needs to see."""
         names = ("id", "title", "description", "depends_on", "files", "interface", "acceptance",
-                 "criteria", "must_not")  # fmt: skip
-        return {k: v for k, v in asdict(self).items() if k in names}
+                 "criteria", "must_not", "cases")  # fmt: skip
+        return {k: v for k, v in asdict(self).items() if k in names and (v or k != "cases")}
 
 
 @dataclass
@@ -76,49 +108,14 @@ class RunState:
     open_findings: list[str] = field(default_factory=list)  # blocking, and out of review rounds
     baseline_failing: list[str] | None = None
     setup_hash: str = ""
+    parent: str = ""  # the parent run's id, when this run is a child that builds one task
+    budget_usd: float = 0.0  # replaces the setting when a person or the parent sets it
+    children_usd: dict[str, float] = field(default_factory=dict)  # part of spend_usd, by task
+    plan_used: dict[str, float] = field(default_factory=dict)  # share of each usage window, 0 to 1
+    reviewed_commit: str = ""  # the last commit a review has seen
+    findings: list[Finding] = field(default_factory=list)
+    cases: list[Case] = field(default_factory=list)  # the test cases in the design
     tasks: list[Task] = field(default_factory=list)
-
-
-def safe_relative(path: str) -> bool:
-    p = PurePosixPath(path)
-    return bool(path) and not p.is_absolute() and ".." not in p.parts and ".git" not in p.parts
-
-
-def check_plan(tasks: list[Task], acceptance_patterns: list[str]) -> None:
-    """Reject a plan the harness could not run. The message goes back to the planner."""
-    if not tasks:
-        raise PlanError("the plan has no tasks")
-    ids = [t.id for t in tasks]
-    if len(set(ids)) != len(ids):
-        raise PlanError("task ids are not unique")
-    for t in tasks:
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", t.id):
-            raise PlanError(f"task id {t.id!r} may only use letters, digits, _ and -")
-        unknown = set(t.depends_on) - set(ids)
-        if unknown:
-            raise PlanError(f"{t.id} depends on unknown tasks: {sorted(unknown)}")
-        if not t.acceptance:
-            raise PlanError(f"{t.id} has no acceptance test file")
-        for path in [*t.files, *t.acceptance]:
-            if not safe_relative(path):
-                raise PlanError(f"{t.id}: {path!r} is not a path inside the repo")
-        for path in t.acceptance:
-            if not any(fnmatch.fnmatch(path, p) for p in acceptance_patterns):
-                raise PlanError(
-                    f"{t.id}: no test command matches {path!r}; allowed: {acceptance_patterns}"
-                )
-            if path in t.files:
-                raise PlanError(f"{t.id}: {path!r} is both a source file and an acceptance test")
-    owners: dict[str, str] = {}
-    for t in tasks:
-        for path in t.acceptance:
-            if path in owners:
-                raise PlanError(f"{path!r} is the acceptance test of {owners[path]} and {t.id}")
-            owners[path] = t.id
-    try:
-        TopologicalSorter({t.id: t.depends_on for t in tasks}).prepare()
-    except CycleError as e:
-        raise PlanError(f"tasks depend on each other in a circle: {e.args[1]}") from e
 
 
 def write_atomic(path: Path, text: str) -> None:
@@ -143,7 +140,7 @@ class Run:
     @classmethod
     def create(cls, folder: Path, state: RunState, design: str, config: str) -> Run:
         folder.mkdir(parents=True)
-        for sub in ("packets", "logs", "deps"):
+        for sub in ("packets", "logs", "deps", "shared"):
             (folder / sub).mkdir()
         (folder / "design.md").write_text(design, encoding="utf-8")
         (folder / "config.toml").write_text(config, encoding="utf-8")
@@ -155,7 +152,11 @@ class Run:
     @classmethod
     def load(cls, folder: Path) -> Run:
         data = json.loads((folder / "run.json").read_text(encoding="utf-8"))
-        data["tasks"] = [Task(**t) for t in data["tasks"]]
+        data["tasks"] = [
+            Task(**{**t, "cases": [Case(**c) for c in t.get("cases", [])]}) for t in data["tasks"]
+        ]
+        data["findings"] = [Finding(**f) for f in data.get("findings", [])]
+        data["cases"] = [Case(**c) for c in data.get("cases", [])]
         return cls(folder, RunState(**data))
 
     def save(self) -> None:

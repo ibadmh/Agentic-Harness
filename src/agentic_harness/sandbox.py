@@ -1,17 +1,18 @@
 """Containers. Three kinds, each with only what it needs:
 
-    kind     network                credentials   used for
-    setup    package registries     none          installing dependencies
-    agent    Claude and registries  Claude only   a Claude Code session
-    check    none                   none          tests, types and lint
+    kind     used for
+    setup    installing dependencies
+    agent    a Claude Code session
+    check    tests, types and lint
 
-"Network" is never open. The container sits on an internal Docker network with no route out, and
-the only thing it can reach is a small proxy (docker/proxy.py) that allows a fixed list of hosts.
+What each can reach, and why none of them holds the Claude sign-in, is in network.py. A
+check has nothing but its own localhost, where the project's app can run beside a browser.
 """
 
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import stat
@@ -26,17 +27,24 @@ from pathlib import Path
 from typing import Protocol
 
 from .config import Config
+from .deps import mount_args
+from .network import SECRETS, Network, SandboxError, container_prefix, docker
 from .standby import Standby
 from .state import write_atomic
 
 # Runs a read-only command where the session is, and returns its output.
 Look = Callable[[list[str]], str]
 
-SECRETS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
+# How long a session may go on after its answer. A background command it had started once kept a
+# container for 39 minutes.
+ANSWERED_SECONDS = 20.0
 
-
-class SandboxError(RuntimeError):
-    """Docker itself failed, as opposed to the command run inside it."""
+# Playwright's own way of saying which proxy to use. Without the second one it also sends
+# localhost, where the app runs, through the proxy.
+BROWSER_PROXY = {
+    "PLAYWRIGHT_MCP_PROXY_SERVER": "http://proxy:8888",
+    "PLAYWRIGHT_MCP_PROXY_BYPASS": "localhost,127.0.0.1,[::1]",
+}
 
 
 @dataclass
@@ -48,7 +56,7 @@ class Output:
 
 class Sandbox(Protocol):
     def setup(self, script: str, log: Path) -> Output: ...
-    def check(self, script: str, log: Path) -> Output: ...
+    def check(self, script: str, log: Path, *, work: Path | None = None) -> Output: ...
     def agent(
         self, args: list[str], prompt: str, log: Path, *, writable: bool, minutes: float
     ) -> Output: ...
@@ -70,17 +78,37 @@ def read_untrusted(path: Path, limit: int) -> str:
         return f.read(limit).decode("utf-8", errors="replace")
 
 
+class Answered:
+    """Follows a session's output, to tell when it has given its answer."""
+
+    def __init__(self, log: Path):
+        self.log, self.offset, self.yes = log, 0, False
+
+    def __call__(self) -> bool:
+        with self.log.open("rb") as f:
+            f.seek(self.offset)
+            for line in f:
+                if not line.endswith(b"\n"):
+                    break  # still being written
+                self.offset += len(line)
+                if not line.startswith(b"{"):
+                    continue
+                with contextlib.suppress(ValueError):
+                    kind = json.loads(line).get("type")
+                    # A background command that ends can wake the session for another turn.
+                    self.yes = kind == "result" or (self.yes and kind not in {"assistant", "user"})
+        return self.yes
+
+
 class DockerSandbox:
     def __init__(self, cfg: Config, run_dir: Path, standby: Standby, secrets: dict[str, str]):
         self.cfg = cfg
         self.run_dir = run_dir
         self.standby = standby
-        self.secrets = secrets
         self.on_question: Callable[[str, Look], str] | None = None  # answers `scout "..."`
-        self.prefix = f"swe-{run_dir.name}"
-        self.network = f"{self.prefix}-net"
-        self.proxy = f"{self.prefix}-proxy"
-        for name in ("deps", "ask", "answers"):
+        self.prefix = container_prefix(run_dir)
+        self.network = Network(cfg, run_dir, self.prefix, secrets)
+        for name in ("deps", "ask", "answers", "shared"):
             (run_dir / name).mkdir(exist_ok=True)
 
     # -- lifecycle ---------------------------------------------------------------------------
@@ -90,83 +118,74 @@ class DockerSandbox:
         """Start the proxy, and remove every container of this run at the end."""
         self.cleanup()
         try:
-            self._docker("network", "create", "--internal", self.network)
-            proxy = resources.files(__package__).joinpath("docker/proxy.py")
-            self._docker(
-                "create", "--name", self.proxy, "--label", self.cfg.label, "--memory", "128m",
-                "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
-                "--user", "65534:65534", self.cfg.image,
-                "python3", "-c", proxy.read_text(), *self.cfg.allow_hosts,
-            )  # fmt: skip
-            self._docker("network", "connect", self.network, self.proxy)
-            self._docker("start", self.proxy)
+            self.network.start()
             yield self
         finally:
             self.cleanup()
 
     def cleanup(self) -> None:
-        out = self._docker("ps", "-aq", "--filter", f"name=^{self.prefix}-", check=False)
+        # A child's prefix starts with its parent's, so a parent also clears its children away.
+        out = docker("ps", "-aq", "--filter", f"name=^{re.escape(self.prefix)}[.]", check=False)
         if out.split():
-            self._docker("rm", "-f", *out.split(), check=False)
-        self._docker("network", "rm", self.network, check=False)
-
-    def _docker(self, *args: str, check: bool = True) -> str:
-        p = subprocess.run(["docker", *args], capture_output=True, text=True)
-        if check and p.returncode != 0:
-            raise SandboxError(f"docker {args[0]}: {p.stderr.strip()}")
-        return p.stdout
+            docker("rm", "-f", *out.split(), check=False)
+        self.network.stop()
 
     # -- the three kinds ---------------------------------------------------------------------
 
     def setup(self, script: str, log: Path) -> Output:
         return self._run(
-            ["bash", "-c", script], log, networked=True, minutes=self.cfg.gate_timeout_minutes
+            ["bash", "-c", script], log, kind="setup", minutes=self.cfg.gate_timeout_minutes
         )
 
-    def check(self, script: str, log: Path) -> Output:
+    def check(self, script: str, log: Path, *, work: Path | None = None) -> Output:
+        """Run a check in the project, or in the copy of it at `work`."""
         return self._run(
-            ["bash", "-c", script], log, networked=False, minutes=self.cfg.gate_timeout_minutes
-        )
+            ["bash", "-c", script], log, kind="check", minutes=self.cfg.gate_timeout_minutes,
+            work=work,
+        )  # fmt: skip
 
     def agent(
         self, args: list[str], prompt: str, log: Path, *, writable: bool, minutes: float
     ) -> Output:
-        return self._run(
-            args, log, networked=True, minutes=minutes, prompt=prompt, writable=writable,
-            secrets=self.secrets, questions=writable and self.on_question is not None,
+        out = self._run(
+            args, log, kind="agent", minutes=minutes, prompt=prompt, writable=writable,
+            questions=writable and self.on_question is not None,
         )  # fmt: skip
+        if out.code != 0:
+            self.network.check()  # it may have failed only because Claude was out of reach
+        return out
 
     def _run(
         self,
         args: list[str],
         log: Path,
         *,
-        networked: bool,
+        kind: str,
         minutes: float,
         prompt: str = "",
         writable: bool = True,
-        secrets: dict[str, str] | None = None,
         questions: bool = False,
+        work: Path | None = None,
     ) -> Output:
-        name = f"{self.prefix}-{uuid.uuid4().hex[:8]}"
+        name = f"{self.prefix}.{uuid.uuid4().hex[:8]}"
         mode = "rw" if writable else "ro"
         cmd = [
             "docker", "run", "--rm", "-i", "--init", "--name", name, "--label", self.cfg.label,
-            "--network", self.network if networked else "none",
+            *self.network.args(kind),
             "--memory", self.cfg.memory, "--memory-swap", self.cfg.memory,
             "--cpus", str(self.cfg.cpus), "--pids-limit", str(self.cfg.pids),
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--user", f"{os.getuid()}:{os.getgid()}",
             "--tmpfs", "/tmp:exec,mode=1777", "--tmpfs", "/home/agent:exec,mode=1777",
             "-e", "HOME=/home/agent",
-            "-v", f"{self.run_dir / 'work'}:/work:{mode}",
-            "-v", f"{self.run_dir / 'deps'}:/deps:{mode}",
+            "-v", f"{work or self.run_dir / 'work'}:/work:{mode}",
+            *mount_args(self.run_dir, kind, writable=writable),
             "-w", "/work",
         ]  # fmt: skip
-        if networked:
-            url = f"http://{self.proxy}:8888"
-            for var in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
-                cmd += ["-e", f"{var}={url}"]
+        if kind == "agent":
+            cmd += ["-v", f"{self.run_dir / 'shared'}:/shared:ro"]
+            for key, value in BROWSER_PROXY.items():
+                cmd += ["-e", f"{key}={value}"]
         if questions:
             client = self.run_dir / "scout"  # a copy, since installing may drop the execute bit
             client.write_text(resources.files(__package__).joinpath("docker/scout.py").read_text())
@@ -179,11 +198,9 @@ class DockerSandbox:
         env = dict(os.environ)
         for key in SECRETS:
             env.pop(key, None)
-        for key, value in (secrets or {}).items():
-            # The name goes on the command line and the value in the environment, so that the
-            # secret does not show up in the process list.
-            cmd += ["-e", key]
-            env[key] = value
+        # Names go on the command line and values in the environment, so that a secret does not
+        # show up in the process list.
+        env.update(self.network.secrets(kind))
         cmd += [self.cfg.image, *args]
 
         # stderr is kept apart, so that Claude's JSON on stdout stays parseable.
@@ -198,17 +215,20 @@ class DockerSandbox:
                     p.stdin.write(prompt.encode())
                 with contextlib.suppress(BrokenPipeError):
                     p.stdin.close()
-                timed_out = self._wait(p, name, minutes * 60)
+                answered = Answered(log) if kind == "agent" else None
+                timed_out = self._wait(p, name, minutes * 60, answered)
+                cut_short = p.poll() is None and not timed_out
             finally:
                 if p.poll() is None:
-                    self._docker("rm", "-f", name, check=False)
+                    docker("rm", "-f", name, check=False)
                     p.wait()
         if p.returncode == 125:
             raise SandboxError(f"docker run: {tail(errors, 2000).strip()}")
         text = tail(log)
         if errors.stat().st_size:
             text += "\n" + tail(errors)
-        return Output(p.returncode, text, timed_out)
+        # A session that was stopped after its answer did not fail.
+        return Output(0 if cut_short else p.returncode, text, timed_out)
 
     def _answer_questions(self, p: subprocess.Popen[bytes], name: str) -> None:
         """Serve the `scout` command while the session runs, one question at a time."""
@@ -239,9 +259,19 @@ class DockerSandbox:
                 write_atomic(self.run_dir / "answers" / path.name, answer)
             time.sleep(0.3)
 
-    def _wait(self, p: subprocess.Popen[bytes], name: str, seconds: float) -> bool:
-        """Wait for the process, freezing it during standby. Frozen time does not count."""
+    def _wait(
+        self,
+        p: subprocess.Popen[bytes],
+        name: str,
+        seconds: float,
+        answered: Answered | None = None,
+    ) -> bool:
+        """Wait for the process, freezing it during standby. Frozen time does not count.
+
+        Returns whether it ran out of time. It may also still run because it has `answered`.
+        """
         used, last, frozen = 0.0, time.monotonic(), False
+        since: float | None = None  # when the answer came
         while True:
             try:
                 p.wait(timeout=2)
@@ -251,9 +281,15 @@ class DockerSandbox:
                 if self.standby.active() != frozen:
                     frozen = not frozen
                     # Something else on this machine may have done it already, so errors are fine.
-                    self._docker("pause" if frozen else "unpause", name, check=False)
+                    docker("pause" if frozen else "unpause", name, check=False)
                 elif not frozen:
                     used += now - last
                 last = now
+                if answered and answered():
+                    since = used if since is None else since
+                    if used - since >= ANSWERED_SECONDS:
+                        return False
+                else:
+                    since = None
                 if used > seconds:
-                    return True
+                    return since is None  # an answer that did come still counts

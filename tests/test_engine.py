@@ -5,9 +5,10 @@ import pytest
 from conftest import CONFIG, task, write
 
 from agentic_harness.claude import Answer, NeedsPerson, Outage, UsageLimit
-from agentic_harness.cli import report_text
-from agentic_harness.engine import Paused
+from agentic_harness.planning import plan
 from agentic_harness.repo import Repo, git
+from agentic_harness.report import report_text
+from agentic_harness.sessions import Paused, describe_failure
 from agentic_harness.standby import Standby
 from agentic_harness.state import DONE, NEEDS_HUMAN, QUEUED, RUNNING, Run
 
@@ -84,12 +85,8 @@ def test_a_wrong_test_can_be_corrected_once(make):
         agent.then(
             "builder", lambda w: (write(a=GOOD_A)(w), {"test_problem": "9 contradicts the task"})[1]
         )
-    agent.then("tester", write(test_a=TEST_A))
-
-    def last(work):  # the builder's work is still there, next to the corrected test
-        assert (work / "a.py").read_text() == GOOD_A
-
-    agent.then("builder", last).then("reviewer", lambda w: None)
+    # The builder's work is still there and passes the corrected test, so nobody is asked again.
+    agent.then("tester", write(test_a=TEST_A)).then("reviewer", lambda w: None)
     engine.execute()
     assert engine.run.state.tasks[0].status == DONE
 
@@ -115,7 +112,7 @@ def start_dispute(make):
 def test_an_older_test_that_forbids_the_task_can_be_corrected(make):
     engine, agent = start_dispute(make)
     agent.then("tester", write(test_a=FIELDS_2, test_base="def test_base(): pass"))
-    agent.then("builder", lambda w: None).then("reviewer", lambda w: None)
+    agent.then("reviewer", lambda w: None)
     engine.execute()
     assert [t.status for t in engine.run.state.tasks] == [DONE, DONE]
     assert (engine.repo.work / "test_a.py").read_text() == FIELDS_2
@@ -128,8 +125,7 @@ def test_a_silent_edit_to_an_older_test_counts_as_a_dispute(make):
     agent.then("tester", write(test_b=TEST_2))
     for _ in range(2):
         agent.then("builder", write(a="F = {1, 2}\n", test_a=FIELDS_2))
-    agent.then("tester", write(test_a=FIELDS_2))
-    agent.then("builder", lambda w: None).then("reviewer", lambda w: None)
+    agent.then("tester", write(test_a=FIELDS_2)).then("reviewer", lambda w: None)
     engine.execute()
     assert [t.status for t in engine.run.state.tasks] == [DONE, DONE]
 
@@ -149,7 +145,7 @@ def test_a_task_that_names_an_older_test_may_change_it(make):
 
 def test_a_corrected_older_test_is_put_back_when_the_task_fails(make):
     engine, agent = start_dispute(make)
-    agent.then("tester", write(test_a=FIELDS_2))
+    agent.then("tester", write(test_a=FIELDS_1.replace("{1}", "{1, 2, 4}")))
     for role in ("builder", "builder", "escalation"):
         agent.then(role, write(a="F = {1, 3}\n"))
     agent.then("reviewer", lambda w: None)
@@ -268,6 +264,9 @@ def test_lost_scout_connection_is_retried(make):
     replies = [ConnectionRefusedError(), "a.py: line 3"]
 
     class Scout:
+        def take(self):
+            return None
+
         def shorten(self, log):
             reply = replies.pop(0)
             if isinstance(reply, Exception):
@@ -275,14 +274,14 @@ def test_lost_scout_connection_is_retried(make):
             return reply
 
     engine.scout = Scout()
-    assert "a.py: line 3" in engine.describe_failure("x" * 50_000)
+    assert "a.py: line 3" in describe_failure(engine, "x" * 50_000)
 
 
 def test_blocking_finding_becomes_a_task_once(make):
     engine, agent = make(task("a"), config=CONFIG + "[limits]\nreview_rounds = 1\n")
     finding = {
         "title": "f ignores zero", "severity": "blocking", "file": "a.py",
-        "problem": "p", "how_to_test": "h",
+        "problem": "p", "evidence": "f(0) returned 1", "how_to_test": "h",
     }  # fmt: skip
     agent.then("tester", write(test_a=TEST_A)).then("builder", write(a=GOOD_A))
     agent.then("reviewer", lambda w: {"findings": [finding]})
@@ -332,10 +331,10 @@ def test_plan_is_checked_and_sent_back(make):
         "id": "T1", "title": "t", "description": "d", "depends_on": ["T9"], "files": ["a.py"],
         "interface": "", "acceptance": ["test_a.py"], "criteria": ["c"], "must_not": [],
     }  # fmt: skip
-    plan = {"goal": "g", "differences": ["no database yet"], "tasks": [item]}
-    agent.then("planner", lambda w: plan)
-    agent.then("planner", lambda w: {**plan, "tasks": [{**item, "depends_on": []}]})
-    assert engine.plan() == ["no database yet"]
+    answer = {"goal": "g", "differences": ["no database yet"], "tasks": [item]}
+    agent.then("planner", lambda w: answer)
+    agent.then("planner", lambda w: {**answer, "tasks": [{**item, "depends_on": []}]})
+    assert plan(engine) == ["no database yet"]
     assert "unknown tasks" in agent.prompts[1][1]
     assert "Use plain functions." in agent.prompts[0][1]
 
