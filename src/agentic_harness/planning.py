@@ -159,6 +159,21 @@ def check_plan(
         raise PlanError("\n".join(problems))
 
 
+def crowded(tasks: list[Task]) -> str:
+    """Files that keep most tasks apart, since two tasks with the same file never run together."""
+    if len(tasks) < 3 or widest(tasks) == 1:
+        return ""
+    counts = Counter(path for t in tasks for path in set(t.files))
+    return "\n".join(
+        f"{path!r} is in `files` of {n} of the {len(tasks)} tasks, so these cannot be built "
+        "side by side. Leave a page they all report in to one last task, and name it in "
+        "`must_not` of the others. Let an early task divide a source file they all extend, so "
+        "that each has its own"
+        for path, n in counts.items()
+        if n > 2 and n > len(tasks) / 2
+    )
+
+
 def read_tasks(data: dict[str, Any], cases: list[Case]) -> list[Task]:
     named = fill_in([t.get("cases", []) for t in data["tasks"]], cases)
     return [Task(**{**t, "cases": c}) for t, c in zip(data["tasks"], named, strict=True)]
@@ -180,6 +195,7 @@ def plan(e: Engine, tries: int = 3) -> list[str]:
     schema = plan_schema(bool(cases), bool(app))
     existing = set(e.repo.files())
     problem = refused = ""
+    told = e.cfg.workers == 1
     for n in range(tries):
         prompt = packet(
             instructions,
@@ -197,6 +213,9 @@ def plan(e: Engine, tries: int = 3) -> list[str]:
         tasks = read_tasks(answer.data, cases)
         try:
             check_plan(tasks, patterns, existing, cases, app)
+            if not told and (slow := crowded(tasks)):
+                told = True  # it only costs time, so it is not worth a run without a plan
+                raise PlanError(slow)
         except PlanError as err:
             # The next session starts empty, so it needs the plan that these problems are about.
             problem, refused = str(err), json.dumps(answer.data)

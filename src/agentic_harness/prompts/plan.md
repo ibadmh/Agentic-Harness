@@ -9,7 +9,7 @@ Rules for tasks:
 - Order them so the most valuable working result exists earliest, since the run may stop partway. Get one thin path working from start to finish before widening it.
 {size}
 - Depend only on tasks that are truly needed first, so that one stuck task does not block the rest.
-- Shape the tasks to be built side by side: keep them independent, and let few of them change the same file.
+- Shape the tasks to be built side by side: keep them independent, and let few of them change the same file. Tasks that share a file never run together, so give a page that all of them would report in, such as a status page, to one last task.
 - Name shared files, such as registries, routes or migrations, in `files` of every task that changes them. Give numbered files, such as migrations, their exact number.
 - Follow the repo's existing structure, libraries and style. Where the design and the repo disagree, keep what works in the repo and say so in `description`.
 - `interface` gives exact names, signatures, routes or file formats that other code will rely on. It is required for a task that others depend on.

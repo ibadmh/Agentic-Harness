@@ -6,9 +6,9 @@ from conftest import CONFIG, task
 from agentic_harness.cases import TEMPLATE, CaseError, check_cases, missing_ids, parse_cases
 from agentic_harness.config import ConfigError, parse
 from agentic_harness.context import task_packet
-from agentic_harness.planning import PlanError, check_plan, plan, plan_text
+from agentic_harness.planning import PlanError, check_plan, crowded, plan, plan_text
 from agentic_harness.sessions import Paused
-from agentic_harness.state import Case, Run
+from agentic_harness.state import Case, Run, Task
 
 HEAD = "| ID | Feature | Steps or input | Expected | Kind | How |\n|---|---|---|---|---|---|\n"
 ROW_1 = "| TC-01 | Sign in | right password | dashboard | normal | unit |\n"
@@ -275,6 +275,33 @@ def test_a_refused_plan_goes_back_with_its_problems(make):
     for part in ("'TC-77'", "b has no normal case", "TC-A1 is used 2 times", "design: TC-02"):
         assert part in prompt
     assert len(engine.run.state.tasks) == 1
+
+
+def crowd(shared, *ids, after=()):
+    return [item(i, *after, files=[f"{i}.py", *shared]) for i in ids]
+
+
+def test_a_file_that_keeps_most_tasks_apart_goes_back_once(make):
+    engine, agent = make(config=CONFIG + "[limits]\nworkers = 3\n")
+    page = ["docs/STATUS.md"]
+    agent.then("planner", answer(*crowd(page, "a", "b", "c"), item("d")))
+    agent.then("planner", answer(*crowd(page, "a", "b", "c"), item("d")))
+    plan(engine)
+    assert "'docs/STATUS.md' is in `files` of 3 of the 4 tasks" in agent.prompts[1][1]
+    assert len(agent.prompts) == 2  # it only costs time, so a second such plan is taken
+    assert len(engine.run.state.tasks) == 4
+
+
+@pytest.mark.parametrize(
+    "tasks",
+    [
+        [*crowd(["x"], "a", "b"), item("c"), item("d")],  # no more than half
+        [item("a", files=["x"]), item("b", "a", files=["x"]), item("c", "b", files=["x"])],
+        crowd(["x"], "a", "b"),  # too few to matter
+    ],
+)
+def test_a_file_shared_by_few_tasks_or_by_a_chain_is_fine(tasks):
+    assert not crowded([Task(**t) for t in tasks])
 
 
 def test_a_plan_may_not_take_over_an_existing_test(make):
