@@ -1,7 +1,7 @@
-"""Compare ways of building the same design: this harness, the released 0.1, plain Claude Code.
+"""Compare ways of building the same design: this harness, older ones, plain Claude Code.
 
     python evals/run.py prepare notes /tmp/fresh
-    python evals/run.py build notes --with v0.3 --out ~/evals/notes-1
+    python evals/run.py build notes --with v0.4 --out ~/evals/notes-1
     python evals/run.py score ~/evals/notes-1
     python evals/run.py compare ~/evals/notes-*
 
@@ -21,7 +21,6 @@ import signal
 import subprocess
 import sys
 import tarfile
-import threading
 import time
 from pathlib import Path
 
@@ -29,33 +28,30 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(REPO / "src"))
 
-from agentic_harness import deps  # noqa: E402
+from agentic_harness.cli import home, secrets  # noqa: E402
 from agentic_harness.config import parse  # noqa: E402
-from agentic_harness.context import template  # noqa: E402
 from agentic_harness.network import SECRETS, docker  # noqa: E402
-from agentic_harness.repo import GitError, Repo, git  # noqa: E402
-from agentic_harness.runner import home, opened, secrets  # noqa: E402
+from agentic_harness.repo import GitError, git  # noqa: E402
 from agentic_harness.sandbox import tail  # noqa: E402
-from agentic_harness.sessions import STR, Paused, ask, object_schema  # noqa: E402
-from agentic_harness.state import Run, RunState, write_atomic  # noqa: E402
+from agentic_harness.state import write_atomic  # noqa: E402
 
-from scoring import comparison, machine_settings, read_result, score, session_logs, windows  # noqa: E402
+from scoring import (  # noqa: E402
+    comparison,
+    machine_settings,
+    read_result,
+    run_folders,
+    score,
+    session_logs,
+    windows,
+)
 
-RELEASED = {"v0.1": "f77a482", "v0.2": "3fa9d89"}  # v0.3 is this checkout
-WAYS = ("v0.3", "v0.2", "v0.1", "claude", "lead")
-SINGLE = {"claude", "lead"}  # one session for all of it; `lead` has a small model do the typing
-TASK_LINES = 3000  # what one session is known to build well: all of `notes`, with its tests
+RELEASED = {"v0.1": "f77a482", "v0.2": "3fa9d89", "v0.3": "125275b"}
+# This checkout: as it is; without the review; and as one plain session, with no writers, no review
+# and nothing that sends failures back.
+OURS = ("v0.4", "lead", "claude")
+WAYS = (*OURS, *RELEASED)
+TASK_LINES = 3000  # for v0.3: what one session is known to build well
 NAMES = sorted(p.parent.name for p in HERE.glob("*/design.md"))
-PROMPT = """\
-Build everything that design.md in this folder describes, completely, and test it.
-
-- Follow AGENTS.md. Write automated tests for every row of the test case table.
-- The commands under gate.checks in harness.toml must pass. They will run without a network.
-- Nobody can answer questions or help. Do not stop before all of it is built and you have checked
-  it yourself against every part of the design.
-- There is no git here. Your files are committed for you when you are done.
-
-Then answer with a short summary of what works and what does not."""
 
 
 # -- prepare -------------------------------------------------------------------------------------
@@ -81,27 +77,28 @@ def prepare(name: str, folder: Path, more: str = "") -> None:
 
 def settings_for(name: str, way: str, args: argparse.Namespace) -> str:
     """What harness.toml gets besides the commands, which are the same for every way."""
-    lines = ["", "[sandbox]", f"image = {json.dumps(args.image)}", ""]
-    lines += ["[limits]", f"run_budget_usd = {args.cap}"]
-    if way != "v0.1":  # which refuses settings it does not know
+    lines = ["", "[sandbox]", f"image = {json.dumps(args.image)}", "", "[limits]"]
+    if way in OURS:
         # This script does the stopping, so that every way is stopped at the same point.
+        lines += [f"budget_usd = {args.cap}", "pause_at_usage = 1.1"]
+        lines += ["reviews = 0"] if way != "v0.4" else []
+        lines += ["repairs = 0"] if way == "claude" else []
+        lines += ["", "[lead]", f"model = {json.dumps(args.model)}"]
+        if way == "claude":
+            lines += ["", "[writer]", 'model = ""']
+        return "\n".join(lines) + "\n"
+    lines += [f"run_budget_usd = {args.cap}"]
+    if way != "v0.1":  # which refuses settings it does not know
         lines += [f"workers = {args.workers}", "pause_at_usage = 1.0"]
     if way == "v0.3":
         lines += [f"task_lines = {TASK_LINES}", "resume_below = 150000"]
         lines += ["", "[roles.tester]", 'provider = "none"']
-    if way in {"v0.3", *SINGLE}:
-        lines += ["", "[roles.builder]", f"model = {json.dumps(args.model)}"]
-        lines += [f"effort = {json.dumps(parse('').roles['escalation'].effort)}"]
-    if way == "v0.3":
+        lines += ["", "[roles.builder]", f"model = {json.dumps(args.model)}", 'effort = "high"']
         lines += ["max_turns = 200", "timeout_minutes = 90", "max_budget_usd = 15.0"]
-    if way in SINGLE:
-        lines += ["max_turns = 5000", "timeout_minutes = 1440", f"max_budget_usd = {args.cap}"]
-        lines += ["", "[roles.scout]", 'provider = "none"']
-    if way in {"v0.3", "lead"}:
         lines += ["", "[roles.writer]", 'provider = "claude"']
+    text = "\n".join(lines) + "\n" + (HERE / name / "acceptance.toml").read_text(encoding="utf-8")
     app = HERE / name / "app.toml"
-    starts_it = way in {"v0.3", "v0.2"} and app.is_file()
-    return "\n".join(lines) + "\n" + (app.read_text(encoding="utf-8") if starts_it else "")
+    return text + (app.read_text(encoding="utf-8") if way != "v0.1" and app.is_file() else "")
 
 
 # -- build ---------------------------------------------------------------------------------------
@@ -121,9 +118,9 @@ def harness_command(way: str, out: Path) -> list[str]:
     return [str(copy / ".venv" / "bin" / "agentic-harness")]
 
 
-def used_now(runs: Path) -> float:
+def used_now(home: Path) -> float:
     """The share of the 5-hour window that the latest session has heard of."""
-    logs = [log for run in runs.glob("*") for log in session_logs(run)]
+    logs = [log for run in run_folders(home) for log in session_logs(run)]
     for log in sorted(logs, key=lambda p: p.stat().st_mtime, reverse=True)[:10]:
         if seen := [used for ends, used in windows(tail(log).split("\n")) if ends > time.time()]:
             return seen[-1]
@@ -142,7 +139,7 @@ def watched(command: list[str], env: dict[str, str], out: Path, stop_at: float) 
         why = ""
         try:
             while p.poll() is None:
-                if (used := used_now(out / "home" / "runs")) >= stop_at:
+                if (used := used_now(out / "home")) >= stop_at:
                     why = f"{used:.0%} of the 5-hour window is used"
                     break
                 with contextlib.suppress(subprocess.TimeoutExpired):
@@ -154,13 +151,13 @@ def watched(command: list[str], env: dict[str, str], out: Path, stop_at: float) 
                     p.wait(90)
                 except subprocess.TimeoutExpired:
                     os.killpg(p.pid, signal.SIGKILL)
-                    sweep(out / "home" / "runs")
+                    sweep(out / "home")
     return why
 
 
-def sweep(runs: Path) -> None:
+def sweep(home: Path) -> None:
     """Remove what a harness that had to be killed left behind."""
-    for run in runs.glob("*"):
+    for run in run_folders(home):
         mine = f"name=^swe-{re.escape(run.name)}[.-]"
         for kind, remove in (
             (["ps", "-aq"], ["rm", "-f"]),
@@ -170,7 +167,7 @@ def sweep(runs: Path) -> None:
                 docker(*remove, *ids, check=False)
 
 
-def with_harness(way: str, out: Path, args: argparse.Namespace, login: dict[str, str]) -> str:
+def ask_harness(way: str, out: Path, args: argparse.Namespace, login: dict[str, str]) -> str:
     env = {k: v for k, v in os.environ.items() if k not in {*SECRETS, "VIRTUAL_ENV", "PYTHONPATH"}}
     env |= {"AGENTIC_HARNESS_HOME": str(out / "home"), **login}
     command, repo = harness_command(way, out), out / "repo"
@@ -179,67 +176,19 @@ def with_harness(way: str, out: Path, args: argparse.Namespace, login: dict[str,
     # Containers are named after the run, and two builds may start in the same second.
     name = f"{args.name}-{os.getpid()}"
     plan = ["plan", str(repo), "--design", str(repo / "design.md"), "--yes", "--name", name]
-    for step in (plan, ["work"]):
+    one = ["build", str(repo), str(repo / "design.md"), "--name", name]
+    for step in [one] if way in OURS else [plan, ["work"]]:
         if why := watched([*command, *step], env, out, args.stop_at):
             break
-    run = next(iter((out / "home" / "runs").glob("*/run.json")), None)
-    if run is None:
+    made = run_folders(out / "home")
+    if not made:
         raise SystemExit(f"the harness made no run; see {out / 'build.log'}")
-    state = json.loads(run.read_text(encoding="utf-8"))
+    state = json.loads((made[0] / "run.json").read_text(encoding="utf-8"))
     if state["status"] != "finished":  # a finished run has delivered its branch by itself
         subprocess.run([*command, "deliver"], env=env, capture_output=True)
     return why or (
         "finished" if state["status"] == "finished" else state["note"] or "did not start"
     )
-
-
-def with_claude(out: Path, args: argparse.Namespace, login: dict[str, str]) -> str:
-    """One session, asked by the harness's own code, so container, network and tools are equal."""
-    repo = out / "repo"
-    ident = f"{time.strftime('%Y%m%d-%H%M%S')}-{args.way}-{args.name}-{os.getpid()}"
-    base = git("rev-parse", "HEAD", cwd=repo).strip()
-    state = RunState(id=ident, source=str(repo), base=base, branch=f"claude/{ident}")
-    folder = out / "home" / "runs" / ident
-    config = (repo / "harness.toml").read_text(encoding="utf-8")
-    run = Run.create(folder, state, (repo / "design.md").read_text(encoding="utf-8"), config)
-    copy = Repo.copy(repo, folder, base, state.branch)
-    why, ended = "", threading.Event()
-    prompt = f"{PROMPT}\n\n{template('lead')}" if args.way == "lead" else PROMPT
-    with opened(run, login) as engine:
-
-        def watch() -> None:
-            nonlocal why
-            while not ended.wait(2):
-                if (used := used_now(folder.parent)) >= args.stop_at:
-                    why = f"{used:.0%} of the 5-hour window is used"
-                    engine.sandbox.cleanup()  # type: ignore[attr-defined]
-                    return
-
-        def sleep(seconds: float) -> None:
-            if why:  # the session looks like an outage then, and must not start again
-                raise Paused(why)
-            time.sleep(seconds)
-
-        engine.sleep = sleep
-        if problem := deps.install(engine.cfg, run, engine.repo, engine.sandbox):
-            raise SystemExit(problem)
-        watcher = threading.Thread(target=watch, daemon=True)
-        watcher.start()
-        try:
-            answer = ask(engine, "builder", prompt, object_schema(summary=STR), args.way)
-            state.note = answer.problem or answer.data["summary"]  # type: ignore[index]
-            why = why or answer.problem or "finished"
-        except Paused as e:
-            state.note = why = str(e)
-        finally:
-            ended.set()
-            watcher.join()
-            state.status = "finished" if why == "finished" else "paused"
-            run.save()
-            copy.stage()
-            copy.commit("What the session built")
-            copy.deliver(repo, state.branch)
-    return why
 
 
 def build(args: argparse.Namespace) -> None:
@@ -255,7 +204,7 @@ def build(args: argparse.Namespace) -> None:
     os.environ["AGENTIC_HARNESS_HOME"] = str(out / "home")  # nothing is mixed with other runs
     facts = {
         "name": args.name, "way": way, "workers": args.workers if way in {"v0.3", "v0.2"} else 1,
-        "model": args.model if way in {"v0.3", *SINGLE} else "",
+        "model": args.model if way in {"v0.3", *OURS} else "",
         "image": args.image, "cap_usd": args.cap,
         "stop_at": args.stop_at, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }  # fmt: skip
@@ -263,9 +212,7 @@ def build(args: argparse.Namespace) -> None:
         facts["commit"] = RELEASED.get(way) or git("rev-parse", "HEAD", cwd=REPO).strip()
     begin, why = time.monotonic(), "interrupted"
     try:
-        why = (
-            with_claude(out, args, login) if way in SINGLE else with_harness(way, out, args, login)
-        )
+        why = ask_harness(way, out, args, login)
     finally:
         facts |= {"seconds": round(time.monotonic() - begin), "stopped": why}
         write_atomic(out / "build.json", json.dumps(facts, indent=2) + "\n")
@@ -294,7 +241,7 @@ def main() -> None:
     )
     p.add_argument("--stop-at", type=float, default=0.8, help="share of the 5-hour window")
     p.add_argument(
-        "--model", default=parse("").roles["escalation"].model, help="for v0.3, claude and lead"
+        "--model", default=parse("").lead.model, help="the strong one, for all but v0.1 and v0.2"
     )
     p.add_argument("--image", default=image, help="the container image, for every way")
     p.set_defaults(run_it=build)

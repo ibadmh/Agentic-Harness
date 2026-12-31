@@ -1,119 +1,48 @@
 # Defaults for every setting. A project's own harness.toml overrides only what it names.
 
-# One table per role. To try another model, change `model` (and `provider` if needed).
-[roles.planner]     # turns the design into tasks
-provider = "claude"
+[lead]              # one long session: plans, briefs the writers, tests, repairs
 model = "claude-opus-5-6"
 effort = "high"
-max_turns = 80
-max_budget_usd = 8.0
-timeout_minutes = 60
 
-[roles.tester]      # writes a task's acceptance tests before the task is built
-provider = "claude" # "none": the builder writes them itself, and they must fail on the old code
-model = "claude-sonnet-5-6"
-effort = "medium"
-max_turns = 40
-max_budget_usd = 2.0
-timeout_minutes = 30
+[writer]            # types what the lead specifies, many at a time; subagents of its session
+model = "claude-haiku-5-5"  # "" for no writers: the lead types everything itself
+effort = "low"
+context = 100000    # a writer compacts before this; Haiku costs five times as much above it
+max_turns = 150
 
-[roles.builder]     # writes the code for one task
-provider = "claude"
-model = "claude-sonnet-5-6"
-effort = "medium"
-max_turns = 80
-max_budget_usd = 3.0
-timeout_minutes = 45
-
-[roles.escalation]  # one last try after the builder runs out of retries
-provider = "claude"
+[reviewer]          # reads the result with fresh eyes, once the checks pass
 model = "claude-opus-5-6"
 effort = "high"
-max_turns = 80
-max_budget_usd = 5.0
-timeout_minutes = 60
-
-[roles.reviewer]    # compares the finished branch with the design
-provider = "claude"
-model = "claude-opus-5-6"
-effort = "high"
-max_turns = 80
-max_budget_usd = 8.0
-timeout_minutes = 60
-
-[roles.diagnoser]   # explains why a task was given up; read only
-provider = "claude"
-model = "claude-sonnet-5-6"
-effort = "medium"
-max_turns = 20
-max_budget_usd = 1.0
-timeout_minutes = 10
-
-[roles.writer]      # types what the builder specifies, several at a time; subagents of its session
-provider = "none"   # "claude" turns it on
-model = "claude-haiku-5-5"
-effort = "low"      # the lead has done the thinking
-max_turns = 40
-timeout_minutes = 0 # they end with the session that started them
-
-[roles.scout]       # answers Claude's search questions and shortens logs; read only
-provider = "ollama" # "none" turns it off
-model = "qwen3.5:9b"
-max_turns = 12
-timeout_minutes = 5
-
-[ollama]
-url = "http://127.0.0.1:11434"
-num_ctx = 16384
 
 [limits]
-retries = 3             # builder retries after the first attempt
-review_rounds = 2       # times the reviewer's blocking findings become new tasks
-run_budget_usd = 150.0  # the run pauses when estimated spend reaches this
-workers = 1             # tasks built at the same time; each needs memory for its own container
-task_lines = 0          # most lines of code and tests in one task; 0 means one behaviour per task
-resume_below = 0        # a retry continues the builder's session while its context has fewer tokens
-review_every = 12       # finished tasks between reviews; there is always one at the end
-pause_at_usage = 0.95   # wait for the reset at this share of the plan's 5-hour window; 1.0 is off
-outage_hours = 12.0     # how long to wait out network failures; usage limits are always waited out
+budget_usd = 100.0      # the run pauses at this estimated cost, at API prices
+repairs = 4             # times that failing checks go back to the lead
+reviews = 1             # reviews whose blocking findings go back to the lead; 0 for none
+pause_at_usage = 0.80   # freeze at this share of the plan's 5-hour window, until it resets
+stop_at_week = 0.97     # pause the run at this share of the plan's week
+quiet_minutes = 45      # a session that says nothing for this long is stuck, and is restarted
+outage_hours = 12       # how long to wait out network failures
 
 [sandbox]
 image = "agentic-harness-sandbox:0.2"
-memory = "2g"
-cpus = 4.0
-pids = 512
+memory = ""             # such as "6g"; empty is three quarters of this machine's
+cpus = 0                # 0 is all of them
+pids = 4096
 label = "agentic-harness=1"
-internet = "open"  # sessions: any public site, logged, never your home network; or "allowlist"
-# The only hosts a container can reach with "allowlist". Claude does not have to be here: sessions
-# reach it through a gateway of their own. Installing packages always uses this list.
-allow_hosts = [
-  "registry.npmjs.org",
-  "pypi.org",
-  "files.pythonhosted.org",
-]
+internet = "open"       # sessions: any public site, logged, never your home network; or "allowlist"
+# The only hosts that installing packages can reach, and sessions too with "allowlist".
+allow_hosts = ["registry.npmjs.org", "pypi.org", "files.pythonhosted.org"]
 
 [gate]
-setup = []         # installs dependencies; has network, has no credentials
-setup_inputs = []  # setup runs again when one of these files changes
-timeout_minutes = 20
-parallel_checks = 1  # checks that run at the same time
-# Tests that existed before the run. A task may change one only when its `files` name it.
+setup = []              # installs dependencies into /deps or the project; has network
+timeout_minutes = 30    # for the setup, and for each check
+# Older tests that the report names when the run changed or removed them.
 protect = [
   "conftest.py", "*/conftest.py", "test_*.py", "*/test_*.py", "*_test.*", "*.test.*", "*.spec.*",
 ]
-# [[gate.checks]]      every check runs after every task
+# [[gate.checks]]       what has to pass, on a fresh copy and with no network
 # name = "tests"
 # run = "pytest -q"
-# paths = ["backend/*"]  optional: only when such a file changed
-# browser = true         optional: uses a browser, so only one runs at a time
-# [[gate.acceptance]]  runs a task's own tests; the first matching pattern wins
-# pattern = "*.py"
-# run = "pytest -q {files}"
-
-[app]              # how to start the project's app for browser tests; empty means it has none
-start = ""         # such as "npm run dev -- --port 3000"
-url = ""           # such as "http://localhost:3000"
-ready_seconds = 60
 
 [standby]
-file = ""          # while this file exists, no new work starts
+file = ""               # while this file exists, everything is frozen

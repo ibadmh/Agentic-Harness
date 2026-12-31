@@ -39,13 +39,6 @@ def docker(*args: str, check: bool = True, env: dict[str, str] | None = None) ->
     return p.stdout
 
 
-def container_prefix(run_dir: Path) -> str:
-    """Every container of a run is named `<prefix>.<something>`; dots cannot occur in task ids."""
-    if run_dir.parent.name == "children":
-        return f"{container_prefix(run_dir.parent.parent)}.{run_dir.name}"
-    return f"swe-{run_dir.name}"
-
-
 def own_addresses() -> list[str]:
     """This machine's IPv4 addresses, as the kernel lists them. None where it does not."""
     try:
@@ -117,7 +110,6 @@ class Network:
                 follower.kill()
                 follower.wait()
         self._logs.clear()
-        # By prefix, like the containers, so that a parent also clears its children's away.
         mine = f"name=^{re.escape(self.prefix)}[.]"
         found = docker("network", "ls", "-q", "--filter", mine, check=False).split()
         if found:

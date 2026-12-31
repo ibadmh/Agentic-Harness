@@ -17,14 +17,10 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from conftest import FakeAgent, LocalSandbox
 
-from agentic_harness.cases import parse_cases
 from agentic_harness.config import parse
-from agentic_harness.engine import Engine
-from agentic_harness.repo import Repo, git
-from agentic_harness.scout import NoScout
-from agentic_harness.standby import Standby
+from agentic_harness.repo import git
+from agentic_harness.sandbox import Output
 
 EVALS = Path(__file__).resolve().parent.parent / "evals"
 sys.path.insert(0, str(EVALS))
@@ -76,9 +72,6 @@ def outcome(checks, which):
 @pytest.mark.parametrize("name", NAMES)
 def test_design_and_hidden_tests_belong_together(name, tmp_path):
     design = (EVALS / name / "design.md").read_text(encoding="utf-8")
-    cases = parse_cases(design)
-    assert len(cases) >= 18 and {c.kind for c in cases} == {"normal", "edge", "error"}
-    assert any(c.how == "browser" for c in cases) == (name == "notes")
     checks = hidden(name, tmp_path, EVALS / name / "reference", " --collect-only")
     assert 15 <= len(checks) <= 45
     for check in checks:
@@ -137,18 +130,17 @@ def test_prepare_leaks_nothing_hidden(name, tmp_path):
         ).decode()
         assert not re.search(r"hidden|reference|evals|broken|def test_", everything)
         assert str(EVALS.parent) not in git("log", "--format=%B%an%ae", cwd=folder)
-        parse((folder / "harness.toml").read_text()) if way != "v0.1" else None
-    commands = [
-        tomllib.loads((tmp_path / w / "harness.toml").read_text())["gate"] for w in run.WAYS
-    ]
-    assert all(c == commands[0] for c in commands)
-    new = parse((tmp_path / "v0.3" / "harness.toml").read_text())
-    assert new.roles["tester"].provider == "none" and new.roles["writer"].provider == "claude"
-    assert new.task_lines == run.TASK_LINES and new.roles["builder"].model == "claude-opus-5-6"
-    before = parse((tmp_path / "v0.2" / "harness.toml").read_text())
-    assert before.roles["builder"].model != new.roles["builder"].model
-    assert (before.app_start, before.app_url) == (new.app_start, new.app_url)
-    old = tomllib.loads((tmp_path / "v0.1" / "harness.toml").read_text())
+    raw = {w: tomllib.loads((tmp_path / w / "harness.toml").read_text()) for w in run.WAYS}
+    for table in ("checks", "setup"):
+        assert all(r["gate"][table] == raw["v0.4"]["gate"][table] for r in raw.values())
+    ours = {w: parse((tmp_path / w / "harness.toml").read_text()) for w in run.OURS}
+    assert [c.reviews for c in ours.values()] == [1, 0, 0]
+    assert [bool(c.writer.model) for c in ours.values()] == [True, True, False]
+    assert [bool(c.repairs) for c in ours.values()] == [True, True, False]
+    assert {c.budget_usd for c in ours.values()} == {9.0}
+    assert raw["v0.3"]["roles"]["writer"] == {"provider": "claude"}
+    assert raw["v0.3"].get("app") == raw["v0.2"].get("app") and "roles" not in raw["v0.2"]
+    old = raw["v0.1"]
     assert set(old) == {"gate", "sandbox", "limits"} and set(old["limits"]) == {"run_budget_usd"}
 
 
@@ -184,20 +176,22 @@ STAND_IN = """
 import json, os, pathlib, subprocess, sys, time
 home, step = pathlib.Path(os.environ["AGENTIC_HARNESS_HOME"]), sys.argv[1]
 assert os.environ["CLAUDE_CODE_OAUTH_TOKEN"] == "token" and "ANTHROPIC_API_KEY" not in os.environ
-folder = home / "runs" / "r1"
+new = step == "build"
+folder = home / ("builds" if new else "runs") / "r1"
 def save(**more):
     task = {"id": "T1", "status": "done", "attempts": 2}
     state = {"status": "planned", "note": "", "branch": "harness/r1", "spend_usd": 3.5,
              "open_findings": ["x"], "tasks": [task, {**task, "status": "needs_human"}], **more}
     (folder / "run.json").write_text(json.dumps(state))
-if step == "plan":
+if step in ("plan", "build"):
     (folder / "logs").mkdir(parents=True)
     source = pathlib.Path(sys.argv[2])
     (home / "source").write_text(str(source))
     (folder / "events.jsonl").write_text('{"at": "2026-12-28T01:00:00+0000", "event": "x"}\\n'
                                          '{"at": "2026-12-28T02:00:00+0000", "event": "y"}\\n')
     save()
-else:
+if step != "plan":
+    step = "work" if new else step
     if step == "work":
         (folder / "logs" / "T1-1-builder.json").write_text(STREAM)
     if step == "work" and WAIT:
@@ -221,7 +215,7 @@ def signed_in(monkeypatch):
     monkeypatch.setenv("AGENTIC_HARNESS_HOME", "/nowhere")
 
 
-@pytest.mark.parametrize("way", ["v0.3", "v0.2", "v0.1"])
+@pytest.mark.parametrize("way", ["v0.4", "claude", "v0.3", "v0.2", "v0.1"])
 @pytest.mark.parametrize("used", [0.5, 0.85])
 def test_build_with_a_harness(way, used, tmp_path, signed_in, monkeypatch):
     file = tmp_path / "harness.py"
@@ -231,25 +225,25 @@ def test_build_with_a_harness(way, used, tmp_path, signed_in, monkeypatch):
     run.build(options(way=way, out=out))
     facts = json.loads((out / "build.json").read_text())
     want = "finished" if used < 0.8 else "85% of the 5-hour window is used"
-    assert (facts["stopped"], facts["way"], facts["workers"]) == (
-        want,
-        way,
-        1 if way == "v0.1" else 2,
-    )
+    workers = 2 if way in {"v0.3", "v0.2"} else 1
+    assert (facts["stopped"], facts["way"], facts["workers"]) == (want, way, workers)
     assert (out / "home" / "cleaned").exists() == (used > 0.8)
     assert "harness/r1" in git("branch", cwd=out / "repo")
     assert not [p for p in out.rglob("*") if p.name == "credentials"]
 
 
-class LocalBox(LocalSandbox):
+class LocalBox:
     """Plays the container of the scorer: /work is the copy, and /tmp/h a folder of this test."""
+
+    def __init__(self, work):
+        self.work = work
 
     def check(self, script, log):
         script = script.replace("/tmp/h", str(log.parent / "h")).replace("/work", str(self.work))
         script = script.replace(" python ", f" {sys.executable} ")
-        out = super().check(script, log)
-        log.write_text(out.text)
-        return out
+        p = subprocess.run(["bash", "-c", script], cwd=self.work, capture_output=True, text=True)
+        log.write_text(p.stdout + p.stderr)
+        return Output(p.returncode, p.stdout + p.stderr)
 
 
 @pytest.fixture
@@ -259,51 +253,6 @@ def local(monkeypatch):
         yield LocalBox(copy / "work").check
 
     monkeypatch.setattr(scoring, "grader", grader)
-
-
-@pytest.mark.parametrize("way", ["claude", "lead"])
-@pytest.mark.parametrize("used", [0.5, 0.9])
-def test_build_and_score_with_claude(used, way, tmp_path, signed_in, local, monkeypatch):
-    """The session writes the reference solution, and scoring finds that it is right."""
-
-    class Session(FakeAgent):
-        def ask(self, role, prompt, schema, log, *, writable):
-            assert writable and role.model == "claude-opus-5-6" and role.max_budget_usd == 9
-            assert not list(self.work.rglob("test_*.py"))
-            log.write_text(stream(used))
-            if used > 0.8:
-                stopped.wait(20)
-            return super().ask(role, prompt, schema, log, writable=writable)
-
-    import threading
-
-    stopped = threading.Event()
-
-    @contextlib.contextmanager
-    def opened(made, login):
-        cfg = parse((made.dir / "config.toml").read_text())
-        repo = Repo(made.dir)
-        box = LocalSandbox(repo.work)
-        box.cleanup = stopped.set
-        agent = Session(repo.work).then("builder", lambda w: reference("tally", w) and {})
-        yield Engine(cfg, made, repo, box, agent, NoScout(), Standby(None))
-
-    monkeypatch.setattr(run, "opened", opened)
-    monkeypatch.setattr(run.deps, "install", lambda *_: "")
-    out = tmp_path / "out"
-    run.build(options(way=way, out=out))
-    facts = json.loads((out / "build.json").read_text())
-    assert facts["stopped"] == ("finished" if used < 0.8 else "90% of the 5-hour window is used")
-    if used > 0.8:
-        return
-    monkeypatch.setattr(scoring, "hidden_tests", quick(scoring.hidden_tests))
-    result = scoring.score(argparse.Namespace(folder=out, **NOTHING))
-    assert result["hidden"]["passed"] >= 5 and result["hidden"]["failed"] == 0
-    assert (result["sessions"], result["api_seconds"], result["tokens_cached"]) == (1, 6, 30)
-    assert result["lines"]["code"] > 200 and result["own_checks"]["tests"] != "passed"
-    assert json.loads((out / "result.json").read_text())["way"] == way
-    (packet,) = (out / "home" / "runs").glob("*/packets/*.md")
-    assert ("`writer` agents" in packet.read_text()) == (way == "lead")
 
 
 NOTHING = {"branch": "", "name": None, "way": None, "run": None, "out": None, "image": "box"}
@@ -339,7 +288,7 @@ def test_score_any_branch_or_folder(tmp_path, local, monkeypatch):
     given |= {"branch": "fixed", "run": answer}
     result = scoring.score(argparse.Namespace(folder=code, **given))
     assert result["hidden"]["failed"] == 0 and result["wall_seconds"] == 9
-    assert (result["cost_usd"], result["sessions"], result["window_share"]) == (1.5, 1, None)
+    assert (result["cost_usd"], result["sessions"]) == (1.5, 1)
     with pytest.raises(SystemExit, match="outside"):
         scoring.score(argparse.Namespace(folder=code, **{**given, "out": code / "result"}))
     with pytest.raises(SystemExit, match="--name"):
@@ -355,29 +304,24 @@ def test_a_build_that_never_made_a_run_scores_nothing(tmp_path, local, monkeypat
 
 
 def test_what_a_run_used(tmp_path):
-    """The layouts of 0.1 and 0.2: a child's sessions count, and so does one that was cut off."""
     for logs in ("logs", "children/T1/logs"):
         (tmp_path / logs).mkdir(parents=True)
-    (tmp_path / "logs" / "plan-1.json").write_text(stream(0.10))
-    (tmp_path / "logs" / "T2-1-builder.json").write_text(
-        stream(0.25, end=False) + '{"type": "result", "x'
-    )
-    (tmp_path / "logs" / "scout.jsonl").write_text('{"question": "?"}\n')
-    (tmp_path / "children" / "T1" / "logs" / "T1-1-builder.json").write_text(stream(0.20, 2.0))
+    (tmp_path / "logs" / "one.json").write_text(stream(0.10))
+    (tmp_path / "logs" / "two.json").write_text(stream(0.25, end=False) + '{"type": "result", "x')
     lines = [{"at": f"2026-12-28T0{h}:00:00+0000", "event": "x"} for h in (1, 3)]
     (tmp_path / "events.jsonl").write_text("\n".join(json.dumps(x) for x in lines))
-    old = {"tasks": [{"status": "done", "attempts": 1}, {"status": "needs_human", "attempts": 5}],
-           "open_findings": [], "spend_usd": 1.0}  # fmt: skip
-    (tmp_path / "run.json").write_text(json.dumps(old))
-    got = scoring.used_by(tmp_path)
-    assert (got["cost_usd"], got["sessions"], got["wall_seconds"]) == (3.5, 2, 7200)
-    assert (got["attempts"], got["given_up"], got["window_share"]) == (6, 1, 0.15)
-    new = {**old, "spend_usd": 5.0, "findings": [{"status": "open"}, {"status": "fixed"}]}
+    new = {"spend": {"a": 1.0, "b": 0.5}, "repairs": 2, "findings": [{}]}
     (tmp_path / "run.json").write_text(json.dumps(new))
     got = scoring.used_by(tmp_path)
-    assert (got["cost_usd"], got["open_findings"]) == (5.0, 1)
-    (tmp_path / "events.jsonl").unlink()  # stopped before anything happened
-    assert scoring.used_by(tmp_path)["sessions"] == 2
+    assert (got["cost_usd"], got["sessions"], got["wall_seconds"]) == (1.5, 2, 7200)
+    assert (got["repairs"], got["findings"], got["window_share"]) == (2, 1, 0.15)
+
+    # 0.1 to 0.3: a child has sessions of its own, and its cost is in the parent's.
+    (tmp_path / "children" / "T1" / "logs" / "three.json").write_text(stream(0.20))
+    old = {"tasks": [{"status": "done"}, {"status": "needs_human"}], "spend_usd": 4.0}
+    (tmp_path / "run.json").write_text(json.dumps(old))
+    got = scoring.used_by(tmp_path)
+    assert (got["cost_usd"], got["sessions"], got["given_up"]) == (4.0, 3, 1)
 
 
 def made_up(way, passed, cost, **more):
@@ -395,7 +339,10 @@ def test_compare():
     assert "| Median (range) | v0.2 (3 workers) | claude (opus) |" in text
     assert "| Runs | 3 | 1 |" in text and "| Cost, $ | 3 (2 to 4) | 1 |" in text
     assert "| Hidden checks passed, % | 90 (80 to 100) | 70 |" in text
-    assert "| Attempts | - | - |" in text and "One run of claude (opus) was stopped early" in text
+    assert (
+        "| Tasks given up | - | - |" in text
+        and "One run of claude (opus) was stopped early" in text
+    )
     assert "With only 1 run of a way, this cannot show that one way is better" in text
 
 

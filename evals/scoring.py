@@ -18,12 +18,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "src"))
 
-from agentic_harness import deps  # noqa: E402
-from agentic_harness.claude import measure, read_lines  # noqa: E402
+from agentic_harness import gate  # noqa: E402
+from agentic_harness.cli import home  # noqa: E402
 from agentic_harness.config import parse  # noqa: E402
+from agentic_harness.meter import read_untrusted  # noqa: E402
 from agentic_harness.repo import Repo, git  # noqa: E402
-from agentic_harness.runner import home  # noqa: E402
-from agentic_harness.sandbox import DockerSandbox, Output, read_untrusted  # noqa: E402
+from agentic_harness.sandbox import DockerSandbox, Output, Room, Watch  # noqa: E402
 from agentic_harness.standby import Standby  # noqa: E402
 from agentic_harness.state import Run, RunState, write_atomic  # noqa: E402
 
@@ -39,6 +39,11 @@ def machine_settings(source: Path) -> str:
         if value := found.get(table, {}).get(key):
             text += f"[{table}]\n{key} = {json.dumps(value)}\n"
     return text
+
+
+def run_folders(home: Path) -> list[Path]:
+    """The runs in a harness's home: `runs` until 0.3, and `builds` since then."""
+    return sorted(p.parent for p in home.glob("*/*/run.json"))
 
 
 def session_logs(run: Path) -> list[Path]:
@@ -62,12 +67,13 @@ def grader(run: Path, image: str) -> Iterator[Callable[[str, Path], Output]]:
     config = (run / "config.toml").read_text(encoding="utf-8")
     config += f"\n[sandbox]\nimage = {json.dumps(image)}\n"
     cfg = parse(config, machine_settings(home()))
-    box = DockerSandbox(cfg, run, Standby(cfg.standby_file), {})
+    box, room = DockerSandbox(cfg, run, {}), Room(run / "work", run / "deps" / "score")
+    watch = Watch(Standby(cfg.standby_file), minutes=cfg.timeout_minutes)
     with box.running():
-        loaded = Run.load(run)
-        if problem := deps.install(cfg, loaded, Repo(run), box):
-            raise SystemExit(problem)
-        yield box.check
+        first = gate.install(cfg, box, room, run / "logs" / "setup.log", watch)
+        if not first.passed:
+            raise SystemExit(first.out.text[-3000:])
+        yield lambda script, log: box.check(script, room, log, watch)
 
 
 def copy_of(code: Path, branch: str, name: str, folder: Path) -> Repo:
@@ -82,7 +88,7 @@ def copy_of(code: Path, branch: str, name: str, folder: Path) -> Repo:
         code, branch = plain, "main"
     base = git("rev-parse", "--verify", f"{branch or 'HEAD'}^{{commit}}", cwd=code).strip()
     config = (HERE / name / "start" / "harness.toml").read_text(encoding="utf-8")
-    Run.create(folder, RunState(folder.name, str(code), base, "score"), "", config)
+    Run.create(folder, RunState(folder.name, str(code), base, "score"), {}, config)
     return Repo.copy(code, folder, base, "score")
 
 
@@ -105,7 +111,7 @@ def read_checks(lines: Iterable[str]) -> list[dict]:
 
 def lines_of_code(repo: Repo) -> dict[str, int]:
     count = {"code": 0, "tests": 0}
-    for name in repo.files():
+    for name in filter(None, repo._git("ls-files", "-z").split("\0")):
         path = Path(name)
         if path.suffix in CODE:
             with contextlib.suppress(OSError):
@@ -115,64 +121,39 @@ def lines_of_code(repo: Repo) -> dict[str, int]:
     return count
 
 
-def last_result(lines: list[str]) -> dict:
-    """The last result line of a session, which covers all of it."""
-    for line in reversed(lines):
-        if line.startswith("{") and '"result"' in line:
-            with contextlib.suppress(ValueError):  # a line that was cut off
-                data = json.loads(line)
-                if data.get("type") == "result":
-                    return data
-    return {}
-
-
 def used_by(path: Path) -> dict[str, object]:
-    """Time, cost and tokens, from a harness run folder or from Claude Code's own JSON output."""
-    if path.is_dir():
-        logs = [read_lines(log) for log in session_logs(path)]
-    else:
-        text = path.read_text(encoding="utf-8")
-        try:
-            data = json.loads(text)
-            logs = [[json.dumps(x) for x in (data if isinstance(data, list) else [data])]]
-        except ValueError:  # stream-json: one object per line
-            logs = [text.split("\n")]
-    answers = [measure(lines) for lines in logs]
-    answers = [a for a in answers if a.turns or a.cost_usd or a.input_tokens]
-    results = [found for lines in logs if (found := last_result(lines))]
+    """Time and cost, from a harness run folder or from the JSON that `claude -p` printed."""
+    if path.is_file():
+        found = {}
+        for line in path.read_text(encoding="utf-8").splitlines():
+            with contextlib.suppress(ValueError, AttributeError):  # stream-json has other lines
+                if (data := json.loads(line)).get("type") == "result":
+                    found = data
+        seconds = round((found.get("duration_ms") or 0) / 1000)
+        return {"cost_usd": found.get("total_cost_usd"), "wall_seconds": seconds, "sessions": 1}
+    logs = session_logs(path)
     ends: dict[int, list[float]] = {}
-    for lines in logs:
-        for end, used in windows(lines):
+    for log in logs:
+        for end, used in windows(log.read_text(encoding="utf-8", errors="replace").split("\n")):
             ends.setdefault(round(end / 600), []).append(used)
+    state = json.loads((path / "run.json").read_text(encoding="utf-8"))
     facts: dict[str, object] = {
-        "cost_usd": round(sum(a.cost_usd for a in answers), 4),
-        "tokens_in": sum(a.input_tokens for a in answers),
-        "tokens_cached": sum(a.cache_tokens for a in answers),
-        "tokens_out": sum(a.output_tokens for a in answers),
-        "sessions": len(answers),
-        "api_seconds": round(sum(r.get("duration_api_ms") or 0 for r in results) / 1000),
-        "wall_seconds": round(sum(r.get("duration_ms") or 0 for r in results) / 1000),
+        "cost_usd": round(
+            sum(state["spend"].values()) if "spend" in state else state["spend_usd"], 4
+        ),
+        "sessions": len(logs),
         # Counts everything the account did meanwhile. A window that was reset counts again.
         "window_share": round(sum(max(u) - min(u) for u in ends.values()), 3) if ends else None,
     }
-    if path.is_dir():
-        state = json.loads((path / "run.json").read_text(encoding="utf-8"))
-        tasks = state["tasks"]
-        still = [f for f in state.get("findings", []) if f["status"] == "open"]
-        # 0.1 does not count a session that was cut off, and may overwrite the log of one.
-        facts["cost_usd"] = round(max(facts["cost_usd"], state["spend_usd"]), 4)  # type: ignore[type-var]
-        if tasks:
-            facts |= {
-                "tasks": len(tasks), "attempts": sum(t["attempts"] for t in tasks),
-                "given_up": sum(t["status"] == "needs_human" for t in tasks),
-                "open_findings": max(len(still), len(state["open_findings"])),
-            }  # fmt: skip
-        times = []
-        with contextlib.suppress(OSError, ValueError):  # a run that was cut off
-            for line in (path / "events.jsonl").read_text(encoding="utf-8").splitlines():
-                times.append(datetime.fromisoformat(json.loads(line)["at"]))
-        if times:
-            facts["wall_seconds"] = round((times[-1] - times[0]).total_seconds())
+    if "repairs" in state:
+        facts |= {"repairs": state["repairs"], "findings": len(state["findings"])}
+    if tasks := state.get("tasks"):  # 0.1 to 0.3
+        facts |= {"given_up": sum(t["status"] == "needs_human" for t in tasks)}
+    times = []
+    with contextlib.suppress(OSError, ValueError):  # a run that was cut off
+        for line in (path / "events.jsonl").read_text(encoding="utf-8").splitlines():
+            times.append(datetime.fromisoformat(json.loads(line)["at"]))
+    facts["wall_seconds"] = round((times[-1] - times[0]).total_seconds()) if times else None
     return facts
 
 
@@ -182,9 +163,9 @@ def score(args: argparse.Namespace) -> dict:
         facts = json.loads((folder / "build.json").read_text(encoding="utf-8"))
         code, used, out = folder / "repo", args.run, args.out or folder
         branch = args.branch or "main"  # what a build that failed before its first run leaves
-        if run := next((folder / "home" / "runs").glob("*/run.json"), None):
-            branch = args.branch or json.loads(run.read_text(encoding="utf-8"))["branch"]
-            used = used or run.parent
+        if made := run_folders(folder / "home"):
+            state = json.loads((made[0] / "run.json").read_text(encoding="utf-8"))
+            branch, used = args.branch or state["branch"], used or made[0]
     else:
         if not (args.name and args.way and args.out):
             raise SystemExit("without a build.json, give --name, --way and --out as well")
@@ -209,14 +190,16 @@ def score(args: argparse.Namespace) -> dict:
                 got = run_script(check.run, copy / "logs" / f"own-{check.name}.log")
                 none = "no tests ran" in got.text and got.code == 0
                 own[check.name] = "none" if none else "passed" if got.code == 0 else "failed"
-            repo.discard()  # what the project's own tests left behind
+            # What the project's own tests left behind goes, and installed packages stay.
+            repo._git("reset", "--quiet", "--hard", "HEAD")
+            repo._git("clean", "-ffdq")
             # Only now do the hidden tests come near the code, and only near this copy.
             hidden = repo.work / f".hidden-{os.getpid()}"
             shutil.copytree(HERE / name / "hidden", hidden)
             shutil.copy(HERE / "checks.py", hidden)
             log = copy / "logs" / "hidden.log"
             run_script(f"cp -r {hidden.name} /tmp/h && {hidden_tests('/tmp/h', '/work')}", log)
-            checks = read_checks(read_lines(log))
+            checks = read_checks(log.read_text(encoding="utf-8", errors="replace").split("\n"))
             shutil.copy(log, out / "hidden.log")
     if not checks:
         raise SystemExit(f"the hidden tests did not run; see {out / 'hidden.log'}")
@@ -247,15 +230,12 @@ ROWS: list[tuple[str, Callable[[dict], float | None]]] = [
      lambda r: 100.0 * (not r["hidden"]["failed"] and not r["hidden"]["not run"])),
     ("Own checks pass, %", lambda r: 100.0 * all(v == "passed" for v in r["own_checks"].values())),
     ("Wall time, hours", lambda r: r["wall_seconds"] / 3600),
-    ("API time, hours", lambda r: r["api_seconds"] / 3600),
     ("Cost, $", lambda r: r["cost_usd"]),
-    ("Tokens in, new and cached, millions", lambda r: (r["tokens_in"] + r["tokens_cached"]) / 1e6),
-    ("Tokens out, thousands", lambda r: r["tokens_out"] / 1e3),
     ("5-hour windows used", lambda r: r["window_share"]),
     ("Sessions", lambda r: r["sessions"]),
-    ("Attempts", lambda r: r["attempts"]),
+    ("Sent back by the checks", lambda r: r["repairs"]),
+    ("Found by the review", lambda r: r["findings"]),
     ("Tasks given up", lambda r: r["given_up"]),
-    ("Open findings", lambda r: r["open_findings"]),
     ("Lines of code", lambda r: r["lines"]["code"]),
     ("Lines of tests", lambda r: r["lines"]["tests"]),
 ]  # fmt: skip

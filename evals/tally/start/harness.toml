@@ -11,7 +11,3 @@ run = "python -m pytest -q -p no:cacheprovider; code=$?; [ $code -eq 5 ] && exit
 [[gate.checks]]
 name = "lint"
 run = "ruff check --no-cache --select E9,F ."
-
-[[gate.acceptance]]
-pattern = "*test_*.py"
-run = "python -m pytest -q -p no:cacheprovider {files}"

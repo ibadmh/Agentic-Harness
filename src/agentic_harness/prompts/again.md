@@ -1,3 +1,5 @@
-The harness checked your work, and it does not pass yet. The files are as you left them, except where it says otherwise below.
+The commands that decide were run on a fresh copy of your files, and not all of them pass. The full output is in `/checks`.
 
-Find the cause and repair it, then run this task's tests again and answer as before. `summary` is about the whole task, not only this repair.
+{report}
+
+Find the cause and repair it. Never skip or weaken a test to get a pass. If something passes here and fails there, look for a file that git ignores, a package that no manifest names, or a need for the network. Then run the failing commands again, and answer as before: the summary is about the whole work, not only this repair.

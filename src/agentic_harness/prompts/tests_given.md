@@ -1,1 +1,0 @@
-- The acceptance tests are already written: {acceptance}. The harness restores them before it checks, so changing them has no effect. Older tests are restored too, unless `files` names them. If a test contradicts the task, name the file and explain it in `test_problem`, and build what the task says.

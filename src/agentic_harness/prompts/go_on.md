@@ -1,0 +1,1 @@
+Your session was cut off from outside: {why}. The files are as they were at that moment, and writers that were running have stopped, perhaps in the middle of a file. Look at what is there, then go on with the work from where you were.

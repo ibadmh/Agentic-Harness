@@ -1,0 +1,4 @@
+# What 0.1 to 0.3 need besides: how to run the tests of one task.
+[[gate.acceptance]]
+pattern = "*test_*.py"
+run = "bash tests/with_app.sh python -m pytest -q -p no:cacheprovider {files}"
