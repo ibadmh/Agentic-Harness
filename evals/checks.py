@@ -8,6 +8,7 @@ import contextlib
 import http.client
 import json
 import os
+import random
 import signal
 import socket
 import subprocess
@@ -68,6 +69,16 @@ class Reply:
         return json.loads(self.body)
 
 
+def free_port() -> int:
+    """Below the ports that the system gives to outgoing connections: a test that runs at the same
+    time could be given a port of those between this look and the start of the server."""
+    for port in random.sample(range(20_000, 32_000), 100):
+        with socket.socket() as s, contextlib.suppress(OSError):
+            s.bind(("127.0.0.1", port))
+            return port
+    raise RuntimeError("found no free port")
+
+
 class Server:
     """The project's own server on a free port, with its data in a folder of its own."""
 
@@ -76,9 +87,7 @@ class Server:
         self.start()
 
     def start(self) -> None:
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
+        self.port = free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         command = [sys.executable, "-B", "-m", self.module, "--port", str(self.port)]
         command += ["--db", str(self.folder / "data.db"), *self.options]
