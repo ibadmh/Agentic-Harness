@@ -49,7 +49,7 @@ def test_writers_are_kept_below_the_dear_part_of_the_price_list():
     """On a build of 55,000 lines $13 of $16 went there, and 38 of 81 writers ran out of turns."""
     given, args = arguments(parse(""))
     writer = json.loads(given["--agents"])["writer"]
-    assert (writer["autoCompactWindow"], writer["maxTurns"]) == (100_000, 150)
+    assert (writer["autoCompactWindow"], writer["maxTurns"]) == (130_000, 150)
     assert writer["model"] == "claude-haiku-5-5" and "Agent" not in writer["tools"]
     assert "Agent" in given["--tools"] and given["--session-id"] == "id"
     assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1" in args

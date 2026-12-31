@@ -2,6 +2,29 @@
 
 Each release is a new version of the harness and adds one capability.
 
+## 0.4.0 (unreleased): one lead, and little else
+
+0.2 and 0.3 split a design into tasks and gave each a session of its own. One Opus session with Haiku writers then built the same large project in less than half the time and cost. So the harness is now a small loop around exactly that.
+
+New:
+
+- `build` runs one long session that leads writers, checks its work, has it reviewed once, and sends back what is wrong.
+- Checks run on a fresh copy with only the committed files, after a new install.
+- `resume --say "..."` gives your feedback to the same session.
+- A run freezes in the middle of a session when 80% of the plan's 5-hour window is used, and pauses at 97% of the week.
+- A session has its own git, packages that it can change, and a notes file. `status` shows those notes.
+- Writers compact before 100,000 tokens, where Haiku becomes five times as dear, and have 150 turns instead of 40.
+- A session that says nothing for 45 minutes is restarted, and `/tmp` no longer counts as memory.
+- The cost is counted from the transcripts, so a session that was cut off counts in full.
+
+Gone: planning into tasks, parallel children and merging, the separate tester, test case tables, the local scout, the dashboard, `adopt`, and the diagnosis of stuck tasks. Branch `v0.3` still has them.
+
+Settings and runs of older versions do not carry over. Older runs stay in `~/.agentic-harness/runs`; new ones are in `builds/`.
+
+## 0.3.0 (not released): larger tasks and writers
+
+On branch `v0.3`: tasks the size of a session, builders that write their own tests, and Haiku writers under an Opus lead.
+
 ## 0.2.0 (unreleased): parallel, watchable, browser-tested
 
 Tested with simulated models, and with real ones on one small tool, one task at a time. Not yet on a large project, and not yet with several real tasks at once.

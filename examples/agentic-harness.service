@@ -1,20 +1,20 @@
-# Runs approved work in the background, also after a reboot and with nobody signed in.
+# After a reboot, goes on with every run that was cut off, also with nobody signed in.
 # Replace YOU with your user name, save as /etc/systemd/system/agentic-harness.service, then:
-#   sudo systemctl daemon-reload && sudo systemctl enable --now agentic-harness
+#   sudo systemctl daemon-reload && sudo systemctl enable agentic-harness
 #   journalctl -fu agentic-harness      (to watch it)
 [Unit]
-Description=agentic-harness worker
-Wants=network-online.target docker.service
+Description=agentic-harness
+Wants=network-online.target
+Requires=docker.service
 After=network-online.target docker.service
 
 [Service]
+Type=exec
 User=YOU
 Environment=HOME=/home/YOU
 Environment=PATH=/home/YOU/.local/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=/home/YOU
-ExecStart=/home/YOU/.local/bin/agentic-harness work --forever
-Restart=always
-RestartSec=30
+ExecStart=/home/YOU/.local/bin/agentic-harness resume
 TimeoutStopSec=60
 
 [Install]

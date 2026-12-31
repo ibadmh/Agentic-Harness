@@ -7,7 +7,8 @@ effort = "high"
 [writer]            # types what the lead specifies, many at a time; subagents of its session
 model = "claude-haiku-5-5"  # "" for no writers: the lead types everything itself
 effort = "low"
-context = 100000    # a writer compacts before this; Haiku costs five times as much above it
+context = 130000    # Claude Code compacts about 33,000 before this, so below 100,000 tokens,
+                    # where Haiku becomes five times as dear
 max_turns = 150
 
 [reviewer]          # reads the result with fresh eyes, once the checks pass
